@@ -42,8 +42,9 @@ export class Pipeline {
   }
 
   async ensure() {
-    if (!this.schemaReady) this.schemaReady = this.sql.exec(SCHEMA);
-    await this.schemaReady;
+    if (this.schemaReady === true) return this;
+    await this.sql.exec(SCHEMA);
+    this.schemaReady = true;
     return this;
   }
 
