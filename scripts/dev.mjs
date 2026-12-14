@@ -26,8 +26,11 @@ const D1 = {
 const env = {
   ...process.env,
   DB: D1,
+  ILOVEMAIL_OWNER_PASSWORD: process.env.ILOVEMAIL_OWNER_PASSWORD || "dev-owner-password",
   ASSETS: { fetch: async () => new Response("Not found", { status: 404 }) },
 };
+
+console.log(`owner login: http://127.0.0.1:${port}/login (password: ${env.ILOVEMAIL_OWNER_PASSWORD})`);
 
 const TYPES = {
   ".html": "text/html; charset=utf-8",
@@ -58,8 +61,16 @@ async function serveStatic(request, response) {
 }
 
 const server = http.createServer(async (request, response) => {
-  const isApi = request.url === "/mcp" || request.url.startsWith("/api/") || request.url.startsWith("/mcp?");
-  if (!isApi) return serveStatic(request, response);
+  const isWorker =
+    request.url === "/mcp" ||
+    request.url.startsWith("/mcp?") ||
+    request.url.startsWith("/api/") ||
+    request.url.startsWith("/oauth/") ||
+    request.url.startsWith("/.well-known/") ||
+    request.url === "/login" ||
+    request.url.startsWith("/login?") ||
+    request.url === "/logout";
+  if (!isWorker) return serveStatic(request, response);
 
   const chunks = [];
   for await (const chunk of request) chunks.push(chunk);

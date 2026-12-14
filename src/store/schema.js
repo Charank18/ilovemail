@@ -53,6 +53,35 @@ CREATE TABLE IF NOT EXISTS enrollments (
   created_at TEXT NOT NULL,
   UNIQUE (sequence_id, contact_id)
 );
+CREATE TABLE IF NOT EXISTS oauth_clients (
+  id TEXT PRIMARY KEY,
+  secret_hash TEXT,
+  name TEXT,
+  redirect_uris TEXT NOT NULL,
+  scopes TEXT NOT NULL,
+  created_at TEXT NOT NULL
+);
+CREATE TABLE IF NOT EXISTS oauth_codes (
+  code_hash TEXT PRIMARY KEY,
+  client_id TEXT NOT NULL,
+  redirect_uri TEXT NOT NULL,
+  scope TEXT NOT NULL,
+  code_challenge TEXT NOT NULL,
+  code_challenge_method TEXT NOT NULL,
+  resource TEXT,
+  expires_at TEXT NOT NULL,
+  used_at TEXT
+);
+CREATE TABLE IF NOT EXISTS oauth_tokens (
+  token_hash TEXT PRIMARY KEY,
+  kind TEXT NOT NULL,
+  client_id TEXT NOT NULL,
+  scope TEXT NOT NULL,
+  expires_at TEXT NOT NULL,
+  revoked_at TEXT,
+  created_at TEXT NOT NULL
+);
+CREATE INDEX IF NOT EXISTS idx_oauth_tokens_kind ON oauth_tokens (kind, expires_at);
 CREATE INDEX IF NOT EXISTS idx_sends_status ON sends (status, scheduled_at);
 CREATE INDEX IF NOT EXISTS idx_enrollments_due ON enrollments (status, next_run_at);
 `;

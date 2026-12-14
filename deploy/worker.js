@@ -129,6 +129,35 @@ CREATE TABLE IF NOT EXISTS enrollments (
   created_at TEXT NOT NULL,
   UNIQUE (sequence_id, contact_id)
 );
+CREATE TABLE IF NOT EXISTS oauth_clients (
+  id TEXT PRIMARY KEY,
+  secret_hash TEXT,
+  name TEXT,
+  redirect_uris TEXT NOT NULL,
+  scopes TEXT NOT NULL,
+  created_at TEXT NOT NULL
+);
+CREATE TABLE IF NOT EXISTS oauth_codes (
+  code_hash TEXT PRIMARY KEY,
+  client_id TEXT NOT NULL,
+  redirect_uri TEXT NOT NULL,
+  scope TEXT NOT NULL,
+  code_challenge TEXT NOT NULL,
+  code_challenge_method TEXT NOT NULL,
+  resource TEXT,
+  expires_at TEXT NOT NULL,
+  used_at TEXT
+);
+CREATE TABLE IF NOT EXISTS oauth_tokens (
+  token_hash TEXT PRIMARY KEY,
+  kind TEXT NOT NULL,
+  client_id TEXT NOT NULL,
+  scope TEXT NOT NULL,
+  expires_at TEXT NOT NULL,
+  revoked_at TEXT,
+  created_at TEXT NOT NULL
+);
+CREATE INDEX IF NOT EXISTS idx_oauth_tokens_kind ON oauth_tokens (kind, expires_at);
 CREATE INDEX IF NOT EXISTS idx_sends_status ON sends (status, scheduled_at);
 CREATE INDEX IF NOT EXISTS idx_enrollments_due ON enrollments (status, next_run_at);
 `;
@@ -913,6 +942,8 @@ var TOOLS = [
     inputSchema: { type: "object", properties: {} }
   }
 ];
+var READ_ONLY_TOOLS = new Set(["list_templates", "list_contacts", "list_sends", "pipeline_status"]);
+var TOOL_SCOPES = Object.fromEntries(TOOLS.map((tool) => [tool.name, READ_ONLY_TOOLS.has(tool.name) ? "email:read" : "email:send"]));
 var handlers = {
   async send_email(args, pipeline) {
     const vars = args.vars && typeof args.vars === "object" ? args.vars : {};
@@ -1027,7 +1058,7 @@ async function callTool(name, args, pipeline) {
 
 // src/mcp/server.js
 var VERSION = "0.1.0";
-var SERVER_INFO = { name: "ilovemail", title: "IloveMail email pipeline", version: VERSION };
+var SERVER_INFO = { name: "ilovemail", title: "iLoveMail email pipeline", version: VERSION };
 var PROTOCOLS = ["2025-06-18", "2025-11-25", "2026-07-28"];
 function result(id, value) {
   return { jsonrpc: "2.0", id, result: value };
@@ -1046,7 +1077,7 @@ async function dispatchMcp(message, pipeline) {
       protocolVersion: params?.protocolVersion || "2025-06-18",
       capabilities: { tools: { listChanged: false } },
       serverInfo: SERVER_INFO,
-      instructions: "IloveMail sends email through your own provider or mailbox. Use send_email for one message, create_sequence plus enroll_contact for automated follow-ups, and run_pipeline when a scheduled step is due."
+      instructions: "iLoveMail sends email through your own provider or mailbox. Use send_email for one message, create_sequence plus enroll_contact for automated follow-ups, and run_pipeline when a scheduled step is due."
     });
   }
   if (method === "server/discover") {
@@ -1079,18 +1110,463 @@ async function dispatchMcp(message, pipeline) {
   return error(id, -32601, `Method not found: ${method}`);
 }
 
+// src/oauth/crypto.js
+var encoder = new TextEncoder;
+function b64url(bytes) {
+  let binary = "";
+  for (const byte of bytes)
+    binary += String.fromCharCode(byte);
+  return btoa(binary).replace(/\+/g, "-").replace(/\//g, "_").replace(/=+$/, "");
+}
+function randomToken(bytes = 32) {
+  const buffer = new Uint8Array(bytes);
+  crypto.getRandomValues(buffer);
+  return b64url(buffer);
+}
+function hex(bytes) {
+  return [...new Uint8Array(bytes)].map((byte) => byte.toString(16).padStart(2, "0")).join("");
+}
+async function sha256Hex(value) {
+  const digest = await crypto.subtle.digest("SHA-256", encoder.encode(String(value)));
+  return hex(digest);
+}
+async function pkceChallenge(verifier) {
+  const digest = await crypto.subtle.digest("SHA-256", encoder.encode(String(verifier)));
+  return b64url(new Uint8Array(digest));
+}
+async function hmacHex(key, value) {
+  const imported = await crypto.subtle.importKey("raw", encoder.encode(String(key)), { name: "HMAC", hash: "SHA-256" }, false, ["sign"]);
+  return hex(await crypto.subtle.sign("HMAC", imported, encoder.encode(String(value))));
+}
+function safeEqual(a, b) {
+  if (typeof a !== "string" || typeof b !== "string" || a.length !== b.length)
+    return false;
+  let diff = 0;
+  for (let index = 0;index < a.length; index += 1)
+    diff |= a.charCodeAt(index) ^ b.charCodeAt(index);
+  return diff === 0;
+}
+async function passwordMatches(given, expected) {
+  if (!given || !expected)
+    return false;
+  return safeEqual(await sha256Hex(`password:${given}`), await sha256Hex(`password:${expected}`));
+}
+
+// src/oauth/server.js
+var KNOWN_SCOPES = ["email:read", "email:send", "admin"];
+var DEFAULT_SCOPE = "email:read email:send";
+var ACCESS_TTL = 3600;
+var REFRESH_TTL = 60 * 60 * 24 * 30;
+var CODE_TTL = 600;
+var COOKIE_NAME = "ilovemail_owner";
+var SESSION_TTL = 60 * 60 * 8;
+var iso2 = (offsetSeconds = 0) => new Date(Date.now() + offsetSeconds * 1000).toISOString();
+var split = (value) => String(value || "").split(/\s+/).filter(Boolean);
+function normalizeScope(value, fallback = DEFAULT_SCOPE) {
+  const asked = split(value).filter((scope) => KNOWN_SCOPES.includes(scope));
+  return (asked.length ? asked : split(fallback)).join(" ");
+}
+function scopeAllows(granted, required) {
+  if (!required)
+    return true;
+  const held = split(granted);
+  return held.includes("admin") || held.includes(required);
+}
+function resourceMetadata(origin) {
+  return {
+    resource: `${origin}/mcp`,
+    authorization_servers: [origin],
+    scopes_supported: KNOWN_SCOPES,
+    bearer_methods_supported: ["header"],
+    resource_documentation: `${origin}/#/connect`
+  };
+}
+function serverMetadata(origin) {
+  return {
+    issuer: origin,
+    authorization_endpoint: `${origin}/oauth/authorize`,
+    token_endpoint: `${origin}/oauth/token`,
+    registration_endpoint: `${origin}/oauth/register`,
+    response_types_supported: ["code"],
+    grant_types_supported: ["authorization_code", "refresh_token", "client_credentials"],
+    code_challenge_methods_supported: ["S256"],
+    token_endpoint_auth_methods_supported: ["none", "client_secret_basic", "client_secret_post"],
+    scopes_supported: KNOWN_SCOPES,
+    service_documentation: `${origin}/#/connect`
+  };
+}
+function validRedirect(uri) {
+  try {
+    const parsed = new URL(uri);
+    if (parsed.hash)
+      return false;
+    if (parsed.protocol === "https:")
+      return true;
+    return parsed.protocol === "http:" && ["localhost", "127.0.0.1", "[::1]", "::1"].includes(parsed.hostname);
+  } catch {
+    return false;
+  }
+}
+async function createClient(sql, input = {}) {
+  const redirectUris = Array.isArray(input.redirect_uris) ? input.redirect_uris.map(String) : [];
+  if (!redirectUris.length || !redirectUris.every(validRedirect)) {
+    return { error: "invalid_redirect_uri", error_description: "redirect_uris needs at least one https URL (http is allowed for localhost)" };
+  }
+  const authMethod = ["none", "client_secret_basic", "client_secret_post"].includes(input.token_endpoint_auth_method) ? input.token_endpoint_auth_method : "none";
+  const scope = normalizeScope(input.scope);
+  const id = `imc_${randomToken(16)}`;
+  const secret = authMethod === "none" ? null : randomToken(32);
+  const name = String(input.client_name || "MCP client").slice(0, 120);
+  await sql.run("INSERT INTO oauth_clients (id, secret_hash, name, redirect_uris, scopes, created_at) VALUES (?, ?, ?, ?, ?, ?)", id, secret ? await sha256Hex(`secret:${secret}`) : null, name, JSON.stringify(redirectUris), scope, iso2());
+  return {
+    client_id: id,
+    ...secret ? { client_secret: secret } : {},
+    client_id_issued_at: Math.floor(Date.now() / 1000),
+    client_name: name,
+    redirect_uris: redirectUris,
+    token_endpoint_auth_method: authMethod,
+    grant_types: authMethod === "none" ? ["authorization_code", "refresh_token"] : ["authorization_code", "refresh_token", "client_credentials"],
+    response_types: ["code"],
+    scope
+  };
+}
+async function findClient(sql, clientId) {
+  if (!clientId || !String(clientId).startsWith("imc_"))
+    return null;
+  const row = await sql.first("SELECT * FROM oauth_clients WHERE id = ?", String(clientId));
+  if (!row)
+    return null;
+  return { ...row, redirect_uris: JSON.parse(row.redirect_uris || "[]") };
+}
+async function clientMatches(sql, clientId, secret) {
+  const client = await findClient(sql, clientId);
+  if (!client)
+    return null;
+  if (!client.secret_hash)
+    return client;
+  if (!secret)
+    return null;
+  const hash = await sha256Hex(`secret:${secret}`);
+  return safeEqual(hash, client.secret_hash) ? client : null;
+}
+async function readAuthorizeRequest(sql, url) {
+  const params = url.searchParams;
+  const clientId = params.get("client_id") || "";
+  const client = await findClient(sql, clientId);
+  if (!client) {
+    return { error: "invalid_client", message: "Unknown client_id. Register the client at /oauth/register first." };
+  }
+  const redirectUri = params.get("redirect_uri") || client.redirect_uris[0];
+  if (!client.redirect_uris.includes(redirectUri)) {
+    return { error: "invalid_request", message: `redirect_uri is not registered for ${client.name}.` };
+  }
+  const state = params.get("state") || "";
+  const requested = normalizeScope(params.get("scope"), "");
+  const allowed = split(requested || client.scopes).filter((scope) => split(client.scopes).includes(scope));
+  if (!allowed.length) {
+    return { error: "invalid_scope", redirectUri, state, message: "None of the requested scopes are registered for this client." };
+  }
+  if (params.get("response_type") !== "code") {
+    return { error: "unsupported_response_type", redirectUri, state, message: "Only response_type=code is supported." };
+  }
+  if (params.get("code_challenge_method") !== "S256" || !params.get("code_challenge")) {
+    return { error: "invalid_request", redirectUri, state, message: "PKCE with code_challenge_method=S256 is required." };
+  }
+  return {
+    client,
+    clientId: client.id,
+    redirectUri,
+    state,
+    scope: allowed.join(" "),
+    codeChallenge: params.get("code_challenge"),
+    resource: params.get("resource") || ""
+  };
+}
+async function issueCode(sql, { clientId, redirectUri, scope, codeChallenge, resource }) {
+  const code = randomToken(32);
+  const codeHash = await sha256Hex(code);
+  await sql.run("INSERT INTO oauth_codes (code_hash, client_id, redirect_uri, scope, code_challenge, code_challenge_method, resource, expires_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?)", codeHash, clientId, redirectUri, scope, codeChallenge, "S256", resource || null, iso2(CODE_TTL));
+  return code;
+}
+async function issueTokens(sql, clientId, scope) {
+  const access = randomToken(32);
+  const refresh = randomToken(32);
+  await sql.run("INSERT INTO oauth_tokens (token_hash, kind, client_id, scope, expires_at, created_at) VALUES (?, ?, ?, ?, ?, ?)", await sha256Hex(access), "access", clientId, scope, iso2(ACCESS_TTL), iso2());
+  await sql.run("INSERT INTO oauth_tokens (token_hash, kind, client_id, scope, expires_at, created_at) VALUES (?, ?, ?, ?, ?, ?)", await sha256Hex(refresh), "refresh", clientId, scope, iso2(REFRESH_TTL), iso2());
+  return {
+    access_token: access,
+    token_type: "Bearer",
+    expires_in: ACCESS_TTL,
+    refresh_token: refresh,
+    scope
+  };
+}
+async function verifyAccessToken(sql, token, requiredScope) {
+  if (!token)
+    return { ok: false, reason: "missing token" };
+  const row = await sql.first("SELECT * FROM oauth_tokens WHERE token_hash = ? AND kind = 'access'", await sha256Hex(token));
+  if (!row)
+    return { ok: false, reason: "unknown token" };
+  if (row.revoked_at)
+    return { ok: false, reason: "token revoked" };
+  if (row.expires_at <= new Date().toISOString())
+    return { ok: false, reason: "token expired" };
+  if (!scopeAllows(row.scope, requiredScope))
+    return { ok: false, reason: "scope", scope: row.scope };
+  return { ok: true, clientId: row.client_id, scope: row.scope };
+}
+function formValue(form, name) {
+  const value = form.get(name);
+  return value === null ? undefined : String(value);
+}
+function basicAuth(request) {
+  const header = request.headers.get("authorization") || "";
+  const match = header.match(/^Basic\s+(.+)$/i);
+  if (!match)
+    return null;
+  try {
+    const [id, ...rest] = atob(match[1]).split(":");
+    return { id: decodeURIComponent(id), secret: decodeURIComponent(rest.join(":")) };
+  } catch {
+    return null;
+  }
+}
+var failure3 = (status, error, description) => ({ status, body: { error, error_description: description } });
+async function handleToken(sql, request) {
+  let form;
+  try {
+    form = new URLSearchParams(await request.text());
+  } catch {
+    return failure3(400, "invalid_request", "The token endpoint needs form encoding");
+  }
+  const basic = basicAuth(request);
+  const clientId = formValue(form, "client_id") || basic?.id;
+  const clientSecret = formValue(form, "client_secret") || basic?.secret;
+  const grant = formValue(form, "grant_type");
+  if (!clientId)
+    return failure3(400, "invalid_request", "client_id is required. Register at /oauth/register.");
+  if (grant === "authorization_code") {
+    const code = formValue(form, "code");
+    if (!code)
+      return failure3(400, "invalid_request", "code is required");
+    const codeHash = await sha256Hex(code);
+    const row = await sql.first("SELECT * FROM oauth_codes WHERE code_hash = ?", codeHash);
+    if (!row)
+      return failure3(400, "invalid_grant", "unknown code");
+    if (row.used_at)
+      return failure3(400, "invalid_grant", "code already used");
+    if (row.expires_at <= new Date().toISOString())
+      return failure3(400, "invalid_grant", "code expired");
+    if (row.client_id !== clientId)
+      return failure3(400, "invalid_grant", "code was issued to another client");
+    const client = await clientMatches(sql, clientId, clientSecret);
+    if (!client)
+      return failure3(401, "invalid_client", "client authentication failed");
+    const verifier = formValue(form, "code_verifier");
+    if (!verifier)
+      return failure3(400, "invalid_grant", "code_verifier is required (PKCE)");
+    const challenge = await pkceChallenge(verifier);
+    if (!safeEqual(challenge, row.code_challenge))
+      return failure3(400, "invalid_grant", "PKCE verification failed");
+    const redirectUri = formValue(form, "redirect_uri");
+    if (redirectUri && redirectUri !== row.redirect_uri)
+      return failure3(400, "invalid_grant", "redirect_uri does not match the code");
+    const burned = await sql.run("UPDATE oauth_codes SET used_at = ? WHERE code_hash = ? AND used_at IS NULL", iso2(), codeHash);
+    if (!burned.changes)
+      return failure3(400, "invalid_grant", "code already used");
+    await sql.run("DELETE FROM oauth_codes WHERE expires_at < ?", iso2());
+    return { status: 200, body: await issueTokens(sql, clientId, row.scope) };
+  }
+  if (grant === "refresh_token") {
+    const refresh = formValue(form, "refresh_token");
+    if (!refresh)
+      return failure3(400, "invalid_request", "refresh_token is required");
+    const hash = await sha256Hex(refresh);
+    const row = await sql.first("SELECT * FROM oauth_tokens WHERE token_hash = ? AND kind = 'refresh'", hash);
+    if (!row)
+      return failure3(400, "invalid_grant", "unknown refresh token");
+    if (row.revoked_at)
+      return failure3(400, "invalid_grant", "refresh token revoked");
+    if (row.expires_at <= new Date().toISOString())
+      return failure3(400, "invalid_grant", "refresh token expired");
+    if (row.client_id !== clientId)
+      return failure3(400, "invalid_grant", "refresh token was issued to another client");
+    const client = await clientMatches(sql, clientId, clientSecret);
+    if (!client)
+      return failure3(401, "invalid_client", "client authentication failed");
+    const scope = normalizeScope(formValue(form, "scope"), row.scope);
+    const burned = await sql.run("UPDATE oauth_tokens SET revoked_at = ? WHERE token_hash = ? AND revoked_at IS NULL", iso2(), hash);
+    if (!burned.changes)
+      return failure3(400, "invalid_grant", "refresh token already used");
+    return { status: 200, body: await issueTokens(sql, clientId, scope) };
+  }
+  if (grant === "client_credentials") {
+    const client = await clientMatches(sql, clientId, clientSecret);
+    if (!client || !client.secret_hash)
+      return failure3(401, "invalid_client", "client_credentials needs a registered secret");
+    const scope = normalizeScope(formValue(form, "scope"), client.scopes);
+    const allowed = split(scope).filter((entry) => split(client.scopes).includes(entry));
+    if (!allowed.length)
+      return failure3(400, "invalid_scope", "no registered scope matches the request");
+    const access = randomToken(32);
+    await sql.run("INSERT INTO oauth_tokens (token_hash, kind, client_id, scope, expires_at, created_at) VALUES (?, ?, ?, ?, ?, ?)", await sha256Hex(access), "access", clientId, allowed.join(" "), iso2(ACCESS_TTL), iso2());
+    return { status: 200, body: { access_token: access, token_type: "Bearer", expires_in: ACCESS_TTL, scope: allowed.join(" ") } };
+  }
+  return failure3(400, "unsupported_grant_type", `Unsupported grant_type: ${grant || "(missing)"}`);
+}
+function readCookie(request, name) {
+  const header = request.headers.get("cookie") || "";
+  for (const part of header.split(";")) {
+    const [key, ...rest] = part.trim().split("=");
+    if (key === name)
+      return decodeURIComponent(rest.join("="));
+  }
+  return "";
+}
+async function sessionKey(env) {
+  return sha256Hex(`ilovemail-session:${env.ILOVEMAIL_OWNER_PASSWORD}:${env.ILOVEMAIL_SESSION_SECRET || "v1"}`);
+}
+async function sessionValue(env) {
+  const expires = Math.floor(Date.now() / 1000) + SESSION_TTL;
+  return `${expires}.${await hmacHex(await sessionKey(env), String(expires))}`;
+}
+async function ownerRequest(request, env) {
+  if (!env.ILOVEMAIL_OWNER_PASSWORD)
+    return false;
+  const raw = readCookie(request, COOKIE_NAME);
+  if (!raw)
+    return false;
+  const [expires, mac] = raw.split(".");
+  if (!expires || !mac)
+    return false;
+  if (Number(expires) * 1000 <= Date.now())
+    return false;
+  return safeEqual(mac, await hmacHex(await sessionKey(env), String(expires)));
+}
+function sessionCookie(value, { maxAge = SESSION_TTL, secure = true } = {}) {
+  return `${COOKIE_NAME}=${encodeURIComponent(value)}; Path=/; HttpOnly;${secure ? " Secure;" : ""} SameSite=Lax; Max-Age=${maxAge}`;
+}
+function clearedCookie({ secure = true } = {}) {
+  return `${COOKIE_NAME}=; Path=/; HttpOnly;${secure ? " Secure;" : ""} SameSite=Lax; Max-Age=0`;
+}
+async function csrfToken(env) {
+  return hmacHex(await sessionKey(env), "consent");
+}
+var PAGE_CSS = `
+  :root { color-scheme: light; }
+  * { box-sizing: border-box; }
+  body { margin: 0; font: 15px/1.55 -apple-system, "Segoe UI", Roboto, Helvetica, Arial, sans-serif;
+    color: #1b1c20; background: #f7f7fa; display: flex; min-height: 100vh; align-items: center; justify-content: center; padding: 24px; }
+  .card { width: 100%; max-width: 420px; background: #fff; border: 1px solid #e6e6ec; border-radius: 14px;
+    padding: 26px; box-shadow: 0 10px 30px rgba(20, 20, 40, .06); }
+  .logo { font-size: 19px; font-weight: 650; letter-spacing: -.03em; margin-bottom: 18px; }
+  .logo span { color: #e5322d; }
+  h1 { font-size: 19px; margin: 0 0 6px; letter-spacing: -.02em; }
+  p { margin: 0 0 14px; color: #5b5d68; font-size: 14px; }
+  code { font: 12.5px/1.5 ui-monospace, SFMono-Regular, Menlo, monospace; color: #1b1c20; background: #f4f4f7;
+    border: 1px solid #e6e6ec; border-radius: 5px; padding: 1px 5px; word-break: break-all; }
+  label { display: block; font-size: 11px; font-weight: 650; letter-spacing: .07em; text-transform: uppercase;
+    color: #8b8d99; margin-bottom: 6px; }
+  input[type=password] { width: 100%; padding: 10px 11px; border: 1px solid #dcdde4; border-radius: 8px; font: 14px/1.4 inherit; }
+  input[type=password]:focus { outline: none; border-color: #e5322d; box-shadow: 0 0 0 3px rgba(229, 50, 45, .12); }
+  .scope { list-style: none; margin: 0 0 16px; padding: 0; display: grid; gap: 6px; }
+  .scope li { font-size: 13px; color: #3d3f48; background: #f7f7fa; border: 1px solid #ececf1;
+    border-radius: 7px; padding: 7px 10px; }
+  .actions { display: flex; gap: 9px; margin-top: 18px; }
+  button { flex: 1; padding: 10px 14px; border-radius: 8px; font: 600 14px/1.2 inherit; cursor: pointer; border: 1px solid transparent; }
+  .allow { background: #e5322d; color: #fff; }
+  .allow:hover { background: #cf2a25; }
+  .deny { background: #fff; color: #4a4c57; border-color: #dcdde4; }
+  .error { background: #fdeceb; border: 1px solid #f6c9c6; color: #8e1f1b; border-radius: 8px;
+    padding: 9px 11px; font-size: 13px; margin-bottom: 14px; }
+  .fine { font-size: 12px; color: #8b8d99; margin: 14px 0 0; }
+`;
+function page(title, body) {
+  return `<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<meta name="robots" content="noindex">
+<title>${title} — iLoveMail</title>
+<style>${PAGE_CSS}</style>
+</head>
+<body>
+<div class="card">
+  <div class="logo">iLove<span>Mail</span></div>
+  ${body}
+</div>
+</body>
+</html>`;
+}
+var SCOPE_TEXT = {
+  "email:read": "Read templates, contacts, sends and status",
+  "email:send": "Send email, create templates and sequences, run the pipeline",
+  admin: "Change delivery settings and unsubscribe contacts"
+};
+function renderConsentPage({ clientName, redirectUri, scope, fields, csrf, signedIn, error }) {
+  const scopes = split(scope).map((entry) => `<li>${SCOPE_TEXT[entry] || entry}</li>`).join("");
+  const hidden = Object.entries({ ...fields, csrf }).map(([key, value]) => `<input type="hidden" name="${key}" value="${String(value || "").replace(/"/g, "&quot;")}">`).join("");
+  return page("Authorize", `
+  <h1>Allow ${clientName || "this app"} to use iLoveMail?</h1>
+  <p>It will connect to <code>${redirectUri}</code> and get these permissions:</p>
+  <ul class="scope">${scopes}</ul>
+  ${error ? `<div class="error">${error}</div>` : ""}
+  <form method="post" action="/oauth/authorize">
+    ${hidden}
+    ${signedIn ? "" : `<label for="password">Owner password</label>
+    <input id="password" type="password" name="password" autocomplete="current-password" required autofocus>`}
+    <div class="actions">
+      <button class="deny" type="submit" name="decision" value="deny">Deny</button>
+      <button class="allow" type="submit" name="decision" value="allow">Allow</button>
+    </div>
+  </form>
+  <p class="fine">Only the deployment owner can allow this. The password is ILOVEMAIL_OWNER_PASSWORD.</p>`);
+}
+function renderErrorPage(title, message, status = 400) {
+  return { status, html: page(title, `<h1>${title}</h1><p>${message}</p><p class="fine"><a href="/">Back to iLoveMail</a></p>`) };
+}
+function renderLoginPage({ next, error }) {
+  return page("Sign in", `
+  <h1>Sign in</h1>
+  <p>This iLoveMail deployment belongs to one owner. Sign in to open the dashboard and to approve MCP clients.</p>
+  ${error ? `<div class="error">${error}</div>` : ""}
+  <form method="post" action="/login">
+    <input type="hidden" name="next" value="${String(next || "/").replace(/"/g, "&quot;")}">
+    <label for="password">Owner password</label>
+    <input id="password" type="password" name="password" autocomplete="current-password" required autofocus>
+    <div class="actions"><button class="allow" type="submit">Sign in</button></div>
+  </form>
+  <p class="fine">Set it with <code>wrangler secret put ILOVEMAIL_OWNER_PASSWORD</code>, or in Sites → Secrets.</p>`);
+}
+function redirect(location, headers = {}) {
+  return new Response(null, { status: 302, headers: { location, "cache-control": "no-store", ...headers } });
+}
+function safeNext(next) {
+  const value = String(next || "/");
+  if (!value.startsWith("/") || value.startsWith("//"))
+    return "/";
+  return value;
+}
+
 // src/worker.js
 var CORS = {
   "access-control-allow-origin": "*",
   "access-control-allow-methods": "GET, POST, PUT, OPTIONS",
-  "access-control-allow-headers": "authorization, content-type, x-api-key, mcp-protocol-version, mcp-session-id",
-  "access-control-expose-headers": "mcp-session-id"
+  "access-control-allow-headers": "authorization, content-type, mcp-protocol-version, mcp-session-id",
+  "access-control-expose-headers": "mcp-session-id, www-authenticate"
 };
-var cached = { db: null, pipeline: null };
+var RESOURCE_METADATA = "/.well-known/oauth-protected-resource";
+var cached = { db: null, pipeline: null, sql: null };
+function getSql(env) {
+  if (cached.db !== env.DB)
+    cached = { db: env.DB, pipeline: null, sql: d1Adapter(env.DB) };
+  return cached.sql;
+}
 function getPipeline(env) {
   if (cached.db === env.DB && cached.pipeline)
     return cached.pipeline;
-  const sql = d1Adapter(env.DB);
+  const sql = getSql(env);
   const pipeline = new Pipeline({
     sql,
     dailyCap: Number(env.ILOVEMAIL_DAILY_CAP || 100),
@@ -1108,7 +1584,7 @@ function getPipeline(env) {
       return createSender({ provider: envConfig.provider, apiKey: envConfig.apiKey, from: envConfig.from });
     }
   });
-  cached = { db: env.DB, pipeline };
+  cached = { db: env.DB, sql, pipeline };
   return pipeline;
 }
 function cors(headers = {}) {
@@ -1120,24 +1596,21 @@ function json(data, status = 200, headers = {}) {
     headers: cors({ "content-type": "application/json; charset=utf-8", "cache-control": "no-store", ...headers })
   });
 }
-function safeEqual(a, b) {
-  if (typeof a !== "string" || typeof b !== "string" || a.length !== b.length)
-    return false;
-  let diff = 0;
-  for (let i = 0;i < a.length; i += 1)
-    diff |= a.charCodeAt(i) ^ b.charCodeAt(i);
-  return diff === 0;
+function html(body, status = 200, headers = {}) {
+  return new Response(body, {
+    status,
+    headers: {
+      "content-type": "text/html; charset=utf-8",
+      "cache-control": "no-store",
+      "referrer-policy": "no-referrer",
+      "x-frame-options": "DENY",
+      "content-security-policy": "default-src 'none'; style-src 'unsafe-inline'; form-action 'self'; base-uri 'none'; frame-ancestors 'none'",
+      ...headers
+    }
+  });
 }
-function requestKey(request) {
-  const header = request.headers.get("authorization") || "";
-  if (/^bearer\s+/i.test(header))
-    return header.replace(/^bearer\s+/i, "").trim();
-  return request.headers.get("x-api-key") || "";
-}
-function authorized(request, env) {
-  if (!env.ILOVEMAIL_API_KEY)
-    return true;
-  return safeEqual(requestKey(request), env.ILOVEMAIL_API_KEY);
+function page2(result) {
+  return html(result.html, result.status);
 }
 async function body(request) {
   try {
@@ -1153,15 +1626,80 @@ function toolResult(response, successStatus = 200) {
   }
   return json(response.structuredContent ?? {}, successStatus);
 }
-async function handleMcp(request, env, pipeline) {
+function unauthorized(origin, scope, reason = "no token") {
+  const details = scope ? `, scope="${scope}"` : "";
+  return json({
+    error: "unauthorized",
+    error_description: `${reason}. Discover the OAuth server at ${origin}${RESOURCE_METADATA}`,
+    resource_metadata: `${origin}${RESOURCE_METADATA}`,
+    scope: scope || undefined
+  }, 401, { "www-authenticate": `Bearer resource_metadata="${origin}${RESOURCE_METADATA}"${details}` });
+}
+function forbidden(origin, scope) {
+  return json({
+    error: "insufficient_scope",
+    error_description: `This token does not hold the ${scope} scope`,
+    scope,
+    resource_metadata: `${origin}${RESOURCE_METADATA}`
+  }, 403, { "www-authenticate": `Bearer error="insufficient_scope", scope="${scope}", resource_metadata="${origin}${RESOURCE_METADATA}"` });
+}
+function notConfigured(origin) {
+  return json({
+    error: "oauth_not_configured",
+    error_description: "This deployment has no owner password, so it cannot issue tokens. Set ILOVEMAIL_OWNER_PASSWORD and deploy again.",
+    authorization_server: `${origin}/.well-known/oauth-authorization-server`
+  }, 503);
+}
+async function authenticate(request, env, url, scope) {
+  const header = request.headers.get("authorization") || "";
+  const bearer = header.match(/^bearer\s+(.+)$/i)?.[1]?.trim();
+  if (bearer) {
+    const result = await verifyAccessToken(getSql(env), bearer, scope);
+    if (result.ok)
+      return { kind: "token", scope: result.scope };
+    if (result.reason === "scope")
+      return { error: forbidden(url.origin, scope) };
+    return { error: unauthorized(url.origin, scope, result.reason) };
+  }
+  const origin = request.headers.get("origin");
+  if (origin && origin !== url.origin)
+    return { error: unauthorized(url.origin, scope, "cross-origin request") };
+  if (await ownerRequest(request, env))
+    return { kind: "owner", scope: "email:read email:send admin" };
+  return { error: unauthorized(url.origin, scope) };
+}
+var REST_SCOPES = [
+  [/^\/api\/status$/, "GET", "email:read"],
+  [/^\/api\/config$/, "GET", "admin"],
+  [/^\/api\/config$/, "PUT", "admin"],
+  [/^\/api\/sends$/, "GET", "email:read"],
+  [/^\/api\/sends$/, "POST", "email:send"],
+  [/^\/api\/sends\/bulk$/, "POST", "email:send"],
+  [/^\/api\/sends\/[\w-]+\/retry$/, "POST", "email:send"],
+  [/^\/api\/templates$/, "GET", "email:read"],
+  [/^\/api\/templates$/, "POST", "email:send"],
+  [/^\/api\/contacts$/, "GET", "email:read"],
+  [/^\/api\/contacts$/, "POST", "email:send"],
+  [/^\/api\/contacts\/unsubscribe$/, "POST", "admin"],
+  [/^\/api\/sequences$/, "GET", "email:read"],
+  [/^\/api\/sequences$/, "POST", "email:send"],
+  [/^\/api\/sequences\/[\w-]+\/enroll$/, "POST", "email:send"],
+  [/^\/api\/enrollments$/, "GET", "email:read"],
+  [/^\/api\/run$/, "POST", "email:send"]
+];
+function restScope(path, method) {
+  for (const [pattern, verb, scope] of REST_SCOPES) {
+    if (verb === method && pattern.test(path))
+      return scope;
+  }
+  return "admin";
+}
+async function handleMcp(request, env, url, pipeline) {
   if (request.method === "GET") {
     return json({ error: "The MCP endpoint accepts POST only" }, 405, { allow: "POST" });
   }
   if (request.method !== "POST") {
     return json({ error: "Method not allowed" }, 405, { allow: "POST" });
-  }
-  if (!authorized(request, env)) {
-    return json({ error: "Unauthorized. Send Authorization: Bearer <ILOVEMAIL_API_KEY>." }, 401);
   }
   let payload;
   try {
@@ -1171,6 +1709,16 @@ async function handleMcp(request, env, pipeline) {
   }
   const batch = Array.isArray(payload);
   const messages = batch ? payload : [payload];
+  const needed = new Set;
+  for (const message of messages) {
+    if (message?.method !== "tools/call")
+      continue;
+    needed.add(TOOL_SCOPES[message?.params?.name] || "email:send");
+  }
+  const scope = needed.has("email:send") ? "email:send" : "email:read";
+  const auth = await authenticate(request, env, url, scope);
+  if (auth.error)
+    return auth.error;
   const responses = [];
   let session = null;
   for (const message of messages) {
@@ -1186,14 +1734,14 @@ async function handleMcp(request, env, pipeline) {
   return json(batch ? responses : responses[0], 200, headers);
 }
 async function handleApi(request, env, url, pipeline) {
-  if (!authorized(request, env)) {
-    return json({ error: "Unauthorized. Send Authorization: Bearer <ilovemail_API_KEY>." }, 401);
-  }
   const path = url.pathname.replace(/\/+$/, "");
   const method = request.method;
+  const auth = await authenticate(request, env, url, restScope(path, method));
+  if (auth.error)
+    return auth.error;
   if (path === "/api/status" && method === "GET") {
     const total = await pipeline.stats();
-    return json({ config: await pipeline.configSummary(), stats: total });
+    return json({ auth: auth.kind, scope: auth.scope, config: await pipeline.configSummary(), stats: total });
   }
   if (path === "/api/config" && method === "GET") {
     return json({ config: await pipeline.configSummary(), settings: await publicSettings(pipeline) });
@@ -1278,6 +1826,142 @@ async function publicSettings(pipeline) {
     key_hint: settings.provider_key ? `...${settings.provider_key.slice(-4)}` : null
   };
 }
+async function handleAuthorizeGet(request, env, url) {
+  const sql = getSql(env);
+  const request_ = await readAuthorizeRequest(sql, url);
+  if (request_.error === "invalid_client" || !request_.redirectUri) {
+    return page2(renderErrorPage("Cannot authorize", request_.message, 400));
+  }
+  if (request_.error) {
+    const target = new URL(request_.redirectUri);
+    target.searchParams.set("error", request_.error);
+    target.searchParams.set("error_description", request_.message);
+    if (request_.state)
+      target.searchParams.set("state", request_.state);
+    return redirect(target.toString());
+  }
+  const signedIn = await ownerRequest(request, env);
+  const fields = {
+    client_id: request_.clientId,
+    redirect_uri: request_.redirectUri,
+    state: request_.state,
+    scope: request_.scope,
+    code_challenge: request_.codeChallenge,
+    code_challenge_method: "S256",
+    resource: request_.resource
+  };
+  return html(renderConsentPage({
+    clientName: request_.client.name,
+    redirectUri: request_.redirectUri,
+    scope: request_.scope,
+    fields,
+    csrf: await csrfToken(env),
+    signedIn
+  }));
+}
+async function handleAuthorizePost(request, env, url) {
+  const form = new URLSearchParams(await request.text());
+  const sql = getSql(env);
+  const target = new URL(`${url.origin}/oauth/authorize`);
+  for (const [key, value] of form) {
+    if (["password", "decision", "csrf"].includes(key))
+      continue;
+    if (value)
+      target.searchParams.set(key, value);
+  }
+  const request_ = await readAuthorizeRequest(sql, target);
+  if (request_.error) {
+    if (request_.error === "invalid_client" || !request_.redirectUri) {
+      return page2(renderErrorPage("Cannot authorize", request_.message, 400));
+    }
+    const back = new URL(request_.redirectUri);
+    back.searchParams.set("error", request_.error);
+    back.searchParams.set("error_description", request_.message);
+    if (request_.state)
+      back.searchParams.set("state", request_.state);
+    return redirect(back.toString());
+  }
+  const fields = {
+    client_id: request_.clientId,
+    redirect_uri: request_.redirectUri,
+    state: request_.state,
+    scope: request_.scope,
+    code_challenge: request_.codeChallenge,
+    code_challenge_method: "S256",
+    resource: request_.resource
+  };
+  const csrf = form.get("csrf") || "";
+  if (csrf !== await csrfToken(env)) {
+    return page2(renderErrorPage("Cannot authorize", "The form token does not match. Open the authorize URL again.", 400));
+  }
+  let signedIn = await ownerRequest(request, env);
+  const headers = {};
+  if (!signedIn) {
+    if (!env.ILOVEMAIL_OWNER_PASSWORD)
+      return notConfigured(url.origin);
+    if (!await passwordMatches(form.get("password") || "", env.ILOVEMAIL_OWNER_PASSWORD)) {
+      return html(renderConsentPage({
+        clientName: request_.client.name,
+        redirectUri: request_.redirectUri,
+        scope: request_.scope,
+        fields,
+        csrf: await csrfToken(env),
+        signedIn: false,
+        error: "Wrong password. Try again."
+      }), 401);
+    }
+    headers["set-cookie"] = sessionCookie(await sessionValue(env), { secure: url.protocol === "https:" });
+    signedIn = true;
+  }
+  if (form.get("decision") === "deny") {
+    const denied = new URL(request_.redirectUri);
+    denied.searchParams.set("error", "access_denied");
+    denied.searchParams.set("error_description", "The owner denied this request.");
+    if (request_.state)
+      denied.searchParams.set("state", request_.state);
+    return redirect(denied.toString(), headers);
+  }
+  const code = await issueCode(sql, {
+    clientId: request_.clientId,
+    redirectUri: request_.redirectUri,
+    scope: request_.scope,
+    codeChallenge: request_.codeChallenge,
+    resource: request_.resource
+  });
+  const back = new URL(request_.redirectUri);
+  back.searchParams.set("code", code);
+  if (request_.state)
+    back.searchParams.set("state", request_.state);
+  return redirect(back.toString(), headers);
+}
+async function handleLoginGet(request, env, url) {
+  if (await ownerRequest(request, env))
+    return redirect(safeNext(url.searchParams.get("next")));
+  return html(renderLoginPage({ next: safeNext(url.searchParams.get("next")) }));
+}
+async function handleLoginPost(request, env, url) {
+  const form = new URLSearchParams(await request.text());
+  if (!env.ILOVEMAIL_OWNER_PASSWORD)
+    return notConfigured(url.origin);
+  if (!await passwordMatches(form.get("password") || "", env.ILOVEMAIL_OWNER_PASSWORD)) {
+    return html(renderLoginPage({ next: safeNext(form.get("next")), error: "Wrong password. Try again." }), 401);
+  }
+  return redirect(safeNext(form.get("next")), {
+    "set-cookie": sessionCookie(await sessionValue(env), { secure: url.protocol === "https:" })
+  });
+}
+async function handleRegister(request, env, url) {
+  let input;
+  try {
+    input = await request.json() || {};
+  } catch {
+    return json({ error: "invalid_client_metadata", error_description: "The registration body must be JSON" }, 400);
+  }
+  const result = await createClient(getSql(env), input);
+  if (result.error)
+    return json(result, 400);
+  return json(result, 201);
+}
 async function handle(request, env) {
   const url = new URL(request.url);
   const path = url.pathname.replace(/\/+$/, "") || "/";
@@ -1288,6 +1972,39 @@ async function handle(request, env) {
   }
   try {
     const pipeline = getPipeline(env);
+    if (path === RESOURCE_METADATA || path === `${RESOURCE_METADATA}/mcp`) {
+      return json(resourceMetadata(url.origin));
+    }
+    if (path === "/.well-known/oauth-authorization-server") {
+      return json(serverMetadata(url.origin));
+    }
+    if (path === "/oauth/register" && request.method === "POST") {
+      await pipeline.ensure();
+      return await handleRegister(request, env, url);
+    }
+    if (path === "/oauth/token" && request.method === "POST") {
+      await pipeline.ensure();
+      const result = await handleToken(getSql(env), request);
+      return json(result.body, result.status, result.status === 401 ? { "www-authenticate": 'Basic realm="ilovemail"' } : {});
+    }
+    if (path === "/oauth/authorize" && request.method === "GET") {
+      await pipeline.ensure();
+      return await handleAuthorizeGet(request, env, url);
+    }
+    if (path === "/oauth/authorize" && request.method === "POST") {
+      await pipeline.ensure();
+      return await handleAuthorizePost(request, env, url);
+    }
+    if (path === "/login" && request.method === "GET")
+      return await handleLoginGet(request, env, url);
+    if (path === "/login" && request.method === "POST") {
+      await pipeline.ensure();
+      return await handleLoginPost(request, env, url);
+    }
+    if (path === "/logout") {
+      return redirect("/", { "set-cookie": clearedCookie({ secure: url.protocol === "https:" }) });
+    }
+    await pipeline.ensure();
     if (path === "/api/health") {
       const config = await pipeline.configSummary();
       return json({
@@ -1297,12 +2014,15 @@ async function handle(request, env) {
         provider: config.provider,
         configured: config.configured,
         simulated: config.simulated,
-        auth: env.ILOVEMAIL_API_KEY ? "api key" : "open",
+        auth: "oauth2.1",
+        oauth_configured: Boolean(env.ILOVEMAIL_OWNER_PASSWORD),
+        authorization_server: `${url.origin}/.well-known/oauth-authorization-server`,
+        resource_metadata: `${url.origin}${RESOURCE_METADATA}`,
         mcp: `${url.origin}/mcp`
       });
     }
     if (path === "/mcp")
-      return handleMcp(request, env, pipeline);
+      return await handleMcp(request, env, url, pipeline);
     if (path.startsWith("/api/"))
       return await handleApi(request, env, url, pipeline);
     if (env.ASSETS)
@@ -1317,6 +2037,7 @@ var worker_default = {
   fetch: handle
 };
 export {
+  COOKIE_NAME,
   worker_default as default,
   handle
 };

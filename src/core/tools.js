@@ -190,6 +190,13 @@ export const TOOLS = [
   },
 ];
 
+// Which OAuth scope a tool needs. Reads are cheap; everything that sends or
+// changes stored data needs email:send.
+const READ_ONLY_TOOLS = new Set(["list_templates", "list_contacts", "list_sends", "pipeline_status"]);
+export const TOOL_SCOPES = Object.fromEntries(
+  TOOLS.map((tool) => [tool.name, READ_ONLY_TOOLS.has(tool.name) ? "email:read" : "email:send"]),
+);
+
 const handlers = {
   async send_email(args, pipeline) {
     const vars = args.vars && typeof args.vars === "object" ? args.vars : {};

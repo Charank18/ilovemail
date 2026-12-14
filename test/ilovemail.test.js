@@ -17,6 +17,7 @@ import { dispatchMcp } from "../src/mcp/server.js";
 import { callTool } from "../src/core/tools.js";
 import { handle } from "../src/worker.js";
 import { buildMime, parseSmtpUrl, sendSmtp } from "../src/core/smtp.js";
+import { pkceChallenge } from "../src/oauth/crypto.js";
 import net from "node:net";
 
 // ------------------------------------------------------------------ fixtures
@@ -53,12 +54,77 @@ function fakeD1(db) {
   };
 }
 
+const OWNER_PASSWORD = "test-owner-password";
+const REDIRECT_URI = "http://127.0.0.1:7777/callback";
+
 async function workerEnv(db, extra = {}) {
-  return { DB: fakeD1(db), ...extra };
+  return { DB: fakeD1(db), ILOVEMAIL_OWNER_PASSWORD: OWNER_PASSWORD, ...extra };
 }
 
 function requestTo(url, init) {
   return new Request(`https://ilovemail.test${url}`, init);
+}
+
+function form(fields) {
+  return {
+    method: "POST",
+    headers: { "content-type": "application/x-www-form-urlencoded" },
+    body: new URLSearchParams(fields).toString(),
+  };
+}
+
+// The dashboard path: sign in once, keep the session cookie.
+async function ownerCookie(env) {
+  const response = await handle(requestTo("/login", form({ password: env.ILOVEMAIL_OWNER_PASSWORD, next: "/" })), env);
+  assert.equal(response.status, 302);
+  return response.headers.get("set-cookie").split(";")[0];
+}
+
+// The full OAuth 2.1 flow: register, approve at the consent screen, trade the
+// code for tokens with PKCE.
+async function oauthFlow(env, scope = "email:read email:send") {
+  const registered = await handle(requestTo("/oauth/register", {
+    method: "POST",
+    headers: { "content-type": "application/json" },
+    body: JSON.stringify({ client_name: "test agent", redirect_uris: [REDIRECT_URI], scope }),
+  }), env);
+  assert.equal(registered.status, 201);
+  const client = await registered.json();
+
+  const verifier = "a".repeat(64);
+  const params = new URLSearchParams({
+    response_type: "code",
+    client_id: client.client_id,
+    redirect_uri: REDIRECT_URI,
+    scope,
+    state: "xyz",
+    code_challenge: await pkceChallenge(verifier),
+    code_challenge_method: "S256",
+  });
+
+  const consent = await (await handle(requestTo(`/oauth/authorize?${params}`), env)).text();
+  const csrf = consent.match(/name="csrf" value="([^"]+)"/)[1];
+
+  const approved = await handle(requestTo("/oauth/authorize", form({
+    ...Object.fromEntries(params),
+    csrf,
+    password: env.ILOVEMAIL_OWNER_PASSWORD,
+    decision: "allow",
+  })), env);
+  assert.equal(approved.status, 302);
+  const code = new URL(approved.headers.get("location")).searchParams.get("code");
+  assert.ok(code, "the consent redirect carries a code");
+
+  const traded = await handle(requestTo("/oauth/token", form({
+    grant_type: "authorization_code",
+    code,
+    client_id: client.client_id,
+    redirect_uri: REDIRECT_URI,
+    code_verifier: verifier,
+  })), env);
+  assert.equal(traded.status, 200);
+  const tokens = await traded.json();
+  return { client, code, verifier, tokens, approval: approved };
 }
 
 // ---------------------------------------------------------------- template
@@ -301,22 +367,25 @@ test("the D1 adapter runs single-statement DDL, because D1 rejects multi-stateme
 test("the worker serves health, REST and MCP from one D1 database", async () => {
   const db = new DatabaseSync(":memory:");
   const env = await workerEnv(db);
+  const cookie = await ownerCookie(env);
+  const authed = { cookie };
 
   const health = await handle(requestTo("/api/health"), env);
   const healthBody = await health.json();
   assert.equal(health.status, 200);
   assert.equal(healthBody.service, "ilovemail");
-  assert.equal(healthBody.auth, "open");
+  assert.equal(healthBody.auth, "oauth2.1");
 
   const created = await handle(requestTo("/api/templates", {
     method: "POST",
-    headers: { "content-type": "application/json" },
+    headers: { "content-type": "application/json", ...authed },
     body: JSON.stringify({ name: "welcome", subject: "Hello {{name}}", body: "Body" }),
   }), env);
   assert.equal(created.status, 201);
 
   const send = await handle(requestTo("/api/sends", {
     method: "POST",
+    headers: authed,
     body: JSON.stringify({ to: "to@example.com", template: "welcome", vars: { name: "Ada" } }),
   }), env);
   const sendBody = await send.json();
@@ -324,12 +393,14 @@ test("the worker serves health, REST and MCP from one D1 database", async () => 
   assert.equal(sendBody.status, "queued");
   assert.match(sendBody.error, /No email provider configured/);
 
-  const status = await (await handle(requestTo("/api/status"), env)).json();
+  const status = await (await handle(requestTo("/api/status", { headers: authed }), env)).json();
   assert.equal(status.config.provider, "none");
   assert.equal(status.stats.sends.total, 1);
+  assert.equal(status.auth, "owner");
 
   const mcp = await handle(requestTo("/mcp", {
     method: "POST",
+    headers: authed,
     body: JSON.stringify({ jsonrpc: "2.0", id: 1, method: "tools/list" }),
   }), env);
   assert.equal(mcp.status, 200);
@@ -337,23 +408,28 @@ test("the worker serves health, REST and MCP from one D1 database", async () => 
 
   const notification = await handle(requestTo("/mcp", {
     method: "POST",
+    headers: authed,
     body: JSON.stringify({ jsonrpc: "2.0", method: "notifications/initialized" }),
   }), env);
   assert.equal(notification.status, 202);
 
-  const run = await (await handle(requestTo("/api/run", { method: "POST" }), env)).json();
+  const run = await (await handle(requestTo("/api/run", { method: "POST", headers: authed }), env)).json();
   assert.equal(run.attempted, 1);
 });
 
-test("the worker enforces ILOVEMAIL_API_KEY", async () => {
+test("an unauthenticated call gets 401 plus the discovery pointer", async () => {
   const db = new DatabaseSync(":memory:");
-  const env = await workerEnv(db, { ILOVEMAIL_API_KEY: "secret-key" });
+  const env = await workerEnv(db);
 
   const denied = await handle(requestTo("/api/status"), env);
   assert.equal(denied.status, 401);
+  assert.match(denied.headers.get("www-authenticate"), /resource_metadata="https:\/\/ilovemail\.test\/\.well-known\/oauth-protected-resource"/);
 
-  const allowed = await handle(requestTo("/api/status", { headers: { authorization: "Bearer secret-key" } }), env);
-  assert.equal(allowed.status, 200);
+  const discovery = await (await handle(requestTo("/.well-known/oauth-protected-resource"), env)).json();
+  assert.deepEqual(discovery.authorization_servers, ["https://ilovemail.test"]);
+  const metadata = await (await handle(requestTo("/.well-known/oauth-authorization-server"), env)).json();
+  assert.equal(metadata.token_endpoint, "https://ilovemail.test/oauth/token");
+  assert.deepEqual(metadata.code_challenge_methods_supported, ["S256"]);
 
   const wrong = await handle(requestTo("/mcp", {
     method: "POST",
@@ -361,13 +437,147 @@ test("the worker enforces ILOVEMAIL_API_KEY", async () => {
     body: JSON.stringify({ jsonrpc: "2.0", id: 1, method: "tools/list" }),
   }), env);
   assert.equal(wrong.status, 401);
+
+  const noOwner = await workerEnv(db, { ILOVEMAIL_OWNER_PASSWORD: undefined });
+  const unconfigured = await handle(requestTo("/login", form({ password: "x" })), noOwner);
+  assert.equal(unconfigured.status, 503);
+  assert.equal((await unconfigured.json()).error, "oauth_not_configured");
+});
+
+test("a client registers, the owner approves, and the token opens the API", async () => {
+  const db = new DatabaseSync(":memory:");
+  const env = await workerEnv(db);
+  const { client, code, verifier, tokens, approval } = await oauthFlow(env);
+
+  assert.equal(tokens.token_type, "Bearer");
+  assert.equal(tokens.scope, "email:read email:send");
+  assert.ok(tokens.refresh_token);
+  assert.match(approval.headers.get("set-cookie"), /ilovemail_owner=/);
+  assert.equal(client.token_endpoint_auth_method, "none");
+
+  const status = await handle(requestTo("/api/status", { headers: { authorization: `Bearer ${tokens.access_token}` } }), env);
+  assert.equal(status.status, 200);
+  assert.equal((await status.json()).auth, "token");
+
+  const sent = await handle(requestTo("/api/sends", {
+    method: "POST",
+    headers: { authorization: `Bearer ${tokens.access_token}` },
+    body: JSON.stringify({ to: "to@example.com", subject: "Hi", body: "There" }),
+  }), env);
+  assert.equal(sent.status, 201);
+
+  const mcp = await handle(requestTo("/mcp", {
+    method: "POST",
+    headers: { authorization: `Bearer ${tokens.access_token}` },
+    body: JSON.stringify({ jsonrpc: "2.0", id: 1, method: "tools/call", params: { name: "list_sends", arguments: {} } }),
+  }), env);
+  assert.equal(mcp.status, 200);
+
+  // The code is single use, and PKCE must match.
+  const replay = await handle(requestTo("/oauth/token", form({
+    grant_type: "authorization_code", code, client_id: client.client_id, redirect_uri: REDIRECT_URI, code_verifier: verifier,
+  })), env);
+  assert.equal(replay.status, 400);
+  assert.equal((await replay.json()).error, "invalid_grant");
+});
+
+test("a read-only token cannot send mail", async () => {
+  const db = new DatabaseSync(":memory:");
+  const env = await workerEnv(db);
+  const { tokens } = await oauthFlow(env, "email:read");
+
+  const read = await handle(requestTo("/api/sends", { headers: { authorization: `Bearer ${tokens.access_token}` } }), env);
+  assert.equal(read.status, 200);
+
+  const send = await handle(requestTo("/api/sends", {
+    method: "POST",
+    headers: { authorization: `Bearer ${tokens.access_token}` },
+    body: JSON.stringify({ to: "to@example.com", subject: "Hi", body: "There" }),
+  }), env);
+  assert.equal(send.status, 403);
+  assert.equal((await send.json()).error, "insufficient_scope");
+
+  const mcp = await handle(requestTo("/mcp", {
+    method: "POST",
+    headers: { authorization: `Bearer ${tokens.access_token}` },
+    body: JSON.stringify({ jsonrpc: "2.0", id: 1, method: "tools/call", params: { name: "send_email", arguments: { to: "to@example.com", subject: "s", body: "b" } } }),
+  }), env);
+  assert.equal(mcp.status, 403);
+});
+
+test("refresh tokens rotate, and a machine client gets a token for cron", async () => {
+  const db = new DatabaseSync(":memory:");
+  const env = await workerEnv(db);
+  const { client, tokens } = await oauthFlow(env);
+
+  const refreshed = await handle(requestTo("/oauth/token", form({
+    grant_type: "refresh_token",
+    refresh_token: tokens.refresh_token,
+    client_id: client.client_id,
+  })), env);
+  assert.equal(refreshed.status, 200);
+  const next = await refreshed.json();
+  assert.notEqual(next.access_token, tokens.access_token);
+
+  const again = await handle(requestTo("/oauth/token", form({
+    grant_type: "refresh_token",
+    refresh_token: tokens.refresh_token,
+    client_id: client.client_id,
+  })), env);
+  assert.equal(again.status, 400);
+
+  const machine = await (await handle(requestTo("/oauth/register", {
+    method: "POST",
+    headers: { "content-type": "application/json" },
+    body: JSON.stringify({
+      client_name: "cron",
+      redirect_uris: [REDIRECT_URI],
+      scope: "email:read email:send",
+      token_endpoint_auth_method: "client_secret_basic",
+    }),
+  }), env)).json();
+  assert.ok(machine.client_secret);
+
+  const cronToken = await handle(requestTo("/oauth/token", form({
+    grant_type: "client_credentials",
+    client_id: machine.client_id,
+    client_secret: machine.client_secret,
+    scope: "email:send",
+  })), env);
+  assert.equal(cronToken.status, 200);
+  const cron = await cronToken.json();
+  assert.equal(cron.scope, "email:send");
+
+  const run = await handle(requestTo("/api/run", { method: "POST", headers: { authorization: `Bearer ${cron.access_token}` } }), env);
+  assert.equal(run.status, 200);
+});
+
+test("the owner session cookie is signed and expires", async () => {
+  const db = new DatabaseSync(":memory:");
+  const env = await workerEnv(db);
+
+  const tampered = await handle(requestTo("/api/status", { headers: { cookie: "ilovemail_owner=9999999999.deadbeef" } }), env);
+  assert.equal(tampered.status, 401);
+
+  const cookie = await ownerCookie(env);
+  const ok = await handle(requestTo("/api/status", { headers: { cookie } }), env);
+  assert.equal(ok.status, 200);
+
+  const crossOrigin = await handle(requestTo("/api/config", {
+    method: "PUT",
+    headers: { cookie, origin: "https://evil.example", "content-type": "application/json" },
+    body: JSON.stringify({ provider: "mock" }),
+  }), env);
+  assert.equal(crossOrigin.status, 401);
 });
 
 test("stored provider settings drive delivery", async () => {
   const db = new DatabaseSync(":memory:");
   const env = await workerEnv(db);
+  const cookie = await ownerCookie(env);
   const saved = await handle(requestTo("/api/config", {
     method: "PUT",
+    headers: { cookie },
     body: JSON.stringify({ provider: "mock", from_email: "from@example.com", from_name: "From" }),
   }), env);
   const body = await saved.json();
@@ -377,6 +587,7 @@ test("stored provider settings drive delivery", async () => {
 
   const send = await (await handle(requestTo("/api/sends", {
     method: "POST",
+    headers: { cookie },
     body: JSON.stringify({ to: "to@example.com", subject: "Hi", body: "There" }),
   }), env)).json();
   assert.equal(send.status, "sent");

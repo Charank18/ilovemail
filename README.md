@@ -1,4 +1,4 @@
-# IloveMail
+# iLoveMail
 
 **An open-source email pipeline with an MCP server.** Write a template, add a contact, and let an agent — or a cron job — send and follow up. Delivery goes through your own mailbox over SMTP, or a free provider tier over HTTPS.
 
@@ -86,20 +86,34 @@ REST mirrors it: `GET /api/status`, `POST /api/sends`, `POST /api/sends/bulk`, `
 The deployed app runs on Cloudflare Workers with D1, because a Worker cannot open SMTP port 25; the local MCP server is the free-mailbox path.
 
 1. Create a D1 database named `DB` and bind it to the Worker.
-2. Set the sender and a provider key as Worker secrets:
+2. Set the sender, a provider key and the owner password as Worker secrets:
 
 ```bash
 # pick one: a free provider tier, or simulated mode
 wrangler secret put RESEND_API_KEY      # free plan: 100/day, 3,000/month
 wrangler secret put ILOVEMAIL_FROM       # "You <you@yourdomain.com>"
 
-# lock the API down (recommended for any instance that holds a real key)
-wrangler secret put ILOVEMAIL_API_KEY
+# the one login for the deployment: dashboard and OAuth consent
+wrangler secret put ILOVEMAIL_OWNER_PASSWORD
 ```
 
 3. Deploy `deploy/worker.js` with `web/` as the assets directory (manifest in `deploy/manifest.json`), and add the D1 binding.
 
-The dashboard is served at `/`. Enter the API key once in **Connect** → *Set API key*; it is kept in that browser only. The provider can also be set in the UI, in which case the key is stored in D1 and never returned by the API.
+The dashboard is served at `/`. Sign in once at `/login` with the owner password; the browser keeps a signed session cookie. The provider can also be set in the UI, in which case its key is stored in D1 and never returned by the API.
+
+### Authentication is OAuth 2.1, with no API key
+
+`/api` and `/mcp` accept only OAuth access tokens. The Worker is its own authorization server:
+
+| Endpoint | Purpose |
+|---|---|
+| `GET /.well-known/oauth-protected-resource` | Tells a client which server authorizes `/mcp` (RFC 9728) |
+| `GET /.well-known/oauth-authorization-server` | Lists the endpoints and `S256` PKCE support (RFC 8414) |
+| `POST /oauth/register` | Dynamic client registration (RFC 7591): a client registers itself |
+| `GET|POST /oauth/authorize` | Consent screen. The owner password is entered here once. |
+| `POST /oauth/token` | `authorization_code` with PKCE, `refresh_token`, or `client_credentials` |
+
+A client that gets `401` on `/mcp` reads the `WWW-Authenticate` header, registers, opens the consent screen, and exchanges the code for an access token (1 hour) and a refresh token (30 days, rotated on use). Scopes are `email:read`, `email:send` and `admin`; a read-only token cannot send. For a cron, register a client with `token_endpoint_auth_method: client_secret_basic` and use the `client_credentials` grant.
 
 Environment variables:
 
@@ -109,7 +123,8 @@ Environment variables:
 | `ILOVEMAIL_FROM` | Sender address, `Name <email>` or a bare address |
 | `RESEND_API_KEY`, `BREVO_API_KEY`, `SENDGRID_API_KEY` | HTTPS providers |
 | `ILOVEMAIL_PROVIDER` | Force `resend`, `brevo`, `sendgrid` or `mock` |
-| `ILOVEMAIL_API_KEY` | Require `Authorization: Bearer <key>` on `/api` and `/mcp` |
+| `ILOVEMAIL_OWNER_PASSWORD` | The owner login. Required: without it the server cannot issue tokens. |
+| `ILOVEMAIL_SESSION_SECRET` | Extra key material for the session cookie, optional |
 | `ILOVEMAIL_DAILY_CAP` | Sends per UTC day, default `100` |
 | `ILOVEMAIL_DB` | Local SQLite file, default `ilovemail.db` |
 
@@ -125,6 +140,8 @@ src/core/sender.js       pick a sender from settings or the environment
 src/core/smtp.js         SMTP client: 465 implicit TLS, 587 STARTTLS, AUTH, MIME
 src/core/tools.js        the MCP tool definitions and handlers
 src/mcp/server.js        JSON-RPC dispatch, shared by stdio and HTTP
+src/oauth/server.js      OAuth 2.1: discovery, registration, consent, tokens
+src/oauth/crypto.js      PKCE, HMAC sessions, hashing (Web Crypto)
 src/store/pipeline.js    queue, delivery, retries, sequences, stats
 src/store/schema.js      one SQL schema for D1 and SQLite
 src/worker.js            Worker: assets, REST, /mcp, auth, CORS
@@ -137,8 +154,8 @@ A send moves through five states: `queued` → `scheduled` → `sent`, or `faile
 
 ## Honest boundaries
 
-- **Scheduling needs a runner.** The Worker has no cron trigger in this build. Point a free cron at `POST /api/run` with the API key, or call `run_pipeline` from your agent.
-- **The dashboard is single-tenant.** `ILOVEMAIL_API_KEY` is one shared secret, not per-user login. Set it before storing a real provider key.
+- **Scheduling needs a runner.** The Worker has no cron trigger in this build. Point a free cron at `POST /api/run` with a client-credentials token, or call `run_pipeline` from your agent.
+- **The deployment is single-tenant.** One owner password, one owner session. Every OAuth client the owner approves acts as that owner. This is a personal or team pipeline, not a multi-tenant SaaS.
 - **No tracking.** No open pixels, no click rewriting, no link shortener: plain messages keep deliverability and honesty.
 - **No attachments**, no CC/BCC, no inbound parsing.
 - **Provider keys in D1** are stored as plain text. Environment secrets are better; the UI path exists so a fresh deployment works without a shell.
@@ -148,8 +165,9 @@ A send moves through five states: `queued` → `scheduled` → `sent`, or `faile
 ## Development
 
 ```bash
-node --test test/         # 21 tests: render, providers, pipeline, MCP, Worker, SMTP
+node --test test/         # 25 tests: render, providers, pipeline, MCP, OAuth, Worker, SMTP
 node scripts/dev.mjs      # dashboard + API + MCP on http://127.0.0.1:4173, SQLite for D1
+                          # owner login: /login, password dev-owner-password unless you set one
 bun build src/worker.js --outfile deploy/worker.js --format=esm --target=browser
 ```
 

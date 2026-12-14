@@ -3,7 +3,7 @@
 <head>
   <meta charset="utf-8">
   <meta name="viewport" content="width=device-width, initial-scale=1">
-  <title>IloveMail — every email tool you need, in one place</title>
+  <title>iLoveMail — every email tool you need, in one place</title>
   <meta name="description" content="Open-source email pipeline: compose, templates, sequences and an MCP server. Send free through your own mailbox or a free provider tier.">
   <link rel="icon" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 32 32'%3E%3Crect width='32' height='32' rx='8' fill='%23e5322d'/%3E%3Cpath d='M8 12l8 6 8-6v9H8z' fill='none' stroke='%23fff' stroke-width='2' stroke-linejoin='round'/%3E%3C/svg%3E">
   <link rel="stylesheet" href="/styles.css">
@@ -11,13 +11,13 @@
 <body>
   <header class="site-header">
     <div class="wrap header-inner">
-      <a class="logo" href="#/" aria-label="IloveMail home">
+      <a class="logo" href="#/" aria-label="iLoveMail home">
         <svg viewBox="0 0 24 24" width="26" height="26" aria-hidden="true">
           <rect x="2.5" y="5" width="19" height="14" rx="3" fill="none" stroke="currentColor" stroke-width="1.8"/>
           <path d="M4 7l8 6 8-6" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linejoin="round"/>
           <circle cx="19" cy="6" r="2.6" fill="var(--red)"/>
         </svg>
-        <span>Ilove<span class="logo-accent">Mail</span></span>
+        <span>iLove<span class="logo-accent">Mail</span></span>
       </a>
       <nav class="top-nav">
         <a href="#/">Tools</a>
@@ -37,7 +37,7 @@
   <footer class="site-footer">
     <div class="wrap footer-grid">
       <div class="footer-brand">
-        <div class="logo small"><span>Ilove<span class="logo-accent">Mail</span></span></div>
+        <div class="logo small"><span>iLove<span class="logo-accent">Mail</span></span></div>
         <p>An open-source email pipeline with an MCP server. Free, MIT licensed, and honest about what it cannot do.</p>
       </div>
       <div>
@@ -69,24 +69,12 @@
       </div>
     </div>
     <div class="wrap footer-base">
-      <span>© 2026 IloveMail</span>
+      <span>© 2026 iLoveMail</span>
       <span>Made for agents and humans. No tracking, no pixels.</span>
     </div>
   </footer>
 
   <div class="toasts" id="toasts"></div>
-
-  <dialog id="key-dialog">
-    <form method="dialog" class="dialog-body">
-      <h2>API key</h2>
-      <p class="hint">This deployment protects the API with a key. Paste it here. It stays in this browser.</p>
-      <label>Key <input type="password" id="key-input" autocomplete="current-password" placeholder="ILOVEMAIL_API_KEY"></label>
-      <div class="dialog-actions">
-        <button class="btn ghost" value="cancel">Cancel</button>
-        <button class="btn primary" value="save" id="key-save">Save key</button>
-      </div>
-    </form>
-  </dialog>
 
   <script src="/app.js" defer></script>
 </body>

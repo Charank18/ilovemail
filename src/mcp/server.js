@@ -4,7 +4,7 @@
 import { TOOLS, callTool } from "../core/tools.js";
 
 export const VERSION = "0.1.0";
-export const SERVER_INFO = { name: "ilovemail", title: "IloveMail email pipeline", version: VERSION };
+export const SERVER_INFO = { name: "ilovemail", title: "iLoveMail email pipeline", version: VERSION };
 export const PROTOCOLS = ["2025-06-18", "2025-11-25", "2026-07-28"];
 
 function result(id, value) {
@@ -29,7 +29,7 @@ export async function dispatchMcp(message, pipeline) {
       capabilities: { tools: { listChanged: false } },
       serverInfo: SERVER_INFO,
       instructions:
-        "IloveMail sends email through your own provider or mailbox. Use send_email for one message, create_sequence plus enroll_contact for automated follow-ups, and run_pipeline when a scheduled step is due.",
+        "iLoveMail sends email through your own provider or mailbox. Use send_email for one message, create_sequence plus enroll_contact for automated follow-ups, and run_pipeline when a scheduled step is due.",
     });
   }
 

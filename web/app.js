@@ -1,7 +1,8 @@
-// IloveMail dashboard. No framework, no build step: hash routes, fetch, innerHTML.
+// iLoveMail dashboard. No framework, no build step: hash routes, fetch, innerHTML.
 
-const KEY_STORE = "ilovemail.key";
-const state = { key: localStorage.getItem(KEY_STORE) || "", status: null, page: "", templates: [] };
+// Auth is OAuth: the browser holds an owner session cookie, and MCP clients
+// get access tokens from this server. There is no key stored in the browser.
+const state = { status: null, page: "", templates: [] };
 const $ = (selector, root = document) => root.querySelector(selector);
 const esc = (value) =>
   String(value ?? "").replace(/[&<>"']/g, (char) => ({
@@ -50,18 +51,18 @@ const TOOL_TABS = [["all", "All"], ["send", "Send"], ["automate", "Automate"], [
 async function api(path, options = {}) {
   const headers = { ...(options.headers || {}) };
   if (options.body !== undefined) headers["content-type"] = "application/json";
-  if (state.key) headers.authorization = `Bearer ${state.key}`;
   const response = await fetch(path, {
     method: options.method || (options.body !== undefined ? "POST" : "GET"),
     headers,
+    credentials: "same-origin",
     body: options.body !== undefined ? JSON.stringify(options.body) : undefined,
   });
   const data = await response.json().catch(() => null);
   if (response.status === 401) {
-    openKeyDialog();
-    throw new Error("This deployment needs an API key");
+    location.href = `/login?next=${encodeURIComponent(location.pathname + location.search + location.hash)}`;
+    throw new Error("Sign in to continue");
   }
-  if (!response.ok) throw new Error(data?.error || `HTTP ${response.status}`);
+  if (!response.ok) throw new Error(data?.error_description || data?.error || `HTTP ${response.status}`);
   return data;
 }
 
@@ -94,11 +95,6 @@ function toast(message, kind = "", sub = "") {
   node.innerHTML = `<div>${esc(message)}</div>${sub ? `<div class="t-sub">${esc(sub)}</div>` : ""}`;
   $("#toasts").appendChild(node);
   setTimeout(() => node.remove(), 4200);
-}
-
-function openKeyDialog() {
-  const dialog = $("#key-dialog");
-  if (!dialog.open) dialog.showModal();
 }
 
 const STATUS_KIND = {
@@ -477,7 +473,7 @@ const views = {
         ilovemail: {
           type: "http",
           url: `${origin}/mcp`,
-          headers: { Authorization: `Bearer ${state.key || "<ILOVEMAIL_API_KEY>"}` },
+          // The client registers with /oauth/register and signs in with OAuth 2.1.
         },
       },
     }, null, 2);
@@ -493,9 +489,15 @@ const views = {
         },
       },
     }, null, 2);
-    const curl = `curl -s ${origin}/api/sends \\
+    const curl = `# 1. get an access token (register a client at /oauth/register first)
+TOKEN=$(curl -s ${origin}/oauth/token \\
+  -d grant_type=client_credentials \\
+  -d client_id=imc_... -d client_secret=... | jq -r .access_token)
+
+# 2. call the API with the token
+curl -s ${origin}/api/sends \\
   -H 'content-type: application/json' \\
-  -H 'authorization: Bearer ${state.key || "<ILOVEMAIL_API_KEY>"}' \\
+  -H "authorization: Bearer $TOKEN" \\
   -d '{"to":"ada@example.com","template":"welcome","vars":{"first_name":"Ada"}}'`;
 
     return appShell("connect", "Connect", "Delivery, MCP clients and the REST surface.", `
@@ -518,7 +520,7 @@ const views = {
               <button class="btn ghost" type="button" data-action="mock">Use simulated mode</button>
               ${settings.settings.has_stored_key ? `<button class="btn ghost danger" type="button" data-action="clear-key">Clear key</button>` : ""}
             </div>
-            <p class="hint">Keys are stored in this deployment's database and never returned by the API. Anyone who can reach this URL can change them, so set <strong>ILOVEMAIL_API_KEY</strong> on any instance that holds a real key.</p>
+            <p class="hint">Keys are stored in this deployment's database and never returned by the API. Only the signed-in owner can change them: the API and <code>/mcp</code> use OAuth 2.1 access tokens, not API keys.</p>
           </div>
         </form>
 
@@ -543,7 +545,7 @@ const views = {
           <div class="code-head" style="margin-top:10px"><span class="label">send one email</span><button class="copy" data-action="copy" data-copy="${esc(curl)}" title="Copy" style="color:var(--muted)">${ICONS.copy}</button></div>
           <pre class="code">${esc(curl)}</pre>
           <div class="form-actions" style="margin-top:10px">
-            <button class="btn ghost small" data-action="set-key">Set API key</button>
+            <button class="btn ghost small" type="button" data-action="sign-out">Sign out</button>
             <a class="btn ghost small" href="/api/health" target="_blank" rel="noreferrer">Health</a>
           </div>
         </div>
@@ -773,7 +775,11 @@ async function handleClick(event) {
     return;
   }
 
-  if (action === "set-key") return openKeyDialog();
+  if (action === "sign-out") {
+    await fetch("/logout", { method: "POST", credentials: "same-origin" }).catch(() => {});
+    location.href = "/";
+    return;
+  }
 }
 
 async function runPipeline() {
@@ -794,8 +800,8 @@ async function route() {
   const isApp = Boolean(views[page]);
   state.page = isApp ? page : "home";
   document.title = isApp
-    ? `${page[0].toUpperCase()}${page.slice(1)} — IloveMail`
-    : "IloveMail — every email tool you need, in one place";
+    ? `${page[0].toUpperCase()}${page.slice(1)} — iLoveMail`
+    : "iLoveMail — every email tool you need, in one place";
 
   const view = $("#view");
   view.innerHTML = `<div class="wrap" style="padding:60px 0"><p class="hint">Loading…</p></div>`;
@@ -824,17 +830,6 @@ async function route() {
 }
 
 // -------------------------------------------------------------------- boot
-
-$("#key-dialog").addEventListener("close", (event) => {
-  if (event.target.returnValue !== "save") return;
-  const value = $("#key-input").value.trim();
-  if (value) {
-    state.key = value;
-    localStorage.setItem(KEY_STORE, value);
-    loadStatus().catch(() => {});
-    route();
-  }
-});
 
 document.addEventListener("submit", handleSubmit);
 document.addEventListener("click", handleClick);
