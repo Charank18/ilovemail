@@ -656,6 +656,9 @@ function parseFrom(value) {
 }
 function fromEnv(env = {}) {
   const provider = String(env.MAILPIPE_PROVIDER || "").toLowerCase();
+  if (provider === "mock") {
+    return { provider: "mock", apiKey: null, from: parseFrom(env.MAILPIPE_FROM) };
+  }
   const keys = {
     resend: env.RESEND_API_KEY,
     brevo: env.BREVO_API_KEY,

@@ -6,7 +6,10 @@ import assert from "node:assert/strict";
 import { DatabaseSync } from "node:sqlite";
 import { buildMessage, isEmail, render, textToHtml, ValidationError } from "../src/core/template.js";
 import { sendWithProvider } from "../src/core/providers.js";
-import { createSender, parseFrom } from "../src/core/sender.js";
+import { createSender, fromEnv, parseFrom } from "../src/core/sender.js";
+import { runCli } from "../src/cli.js";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
 import { Pipeline } from "../src/store/pipeline.js";
 import { sqliteAdapter } from "../src/store/sqlite.js";
 import { d1Adapter } from "../src/store/d1.js";
@@ -68,6 +71,39 @@ test("renders variables, escapes HTML and validates addresses", () => {
   assert.equal(textToHtml("one\ntwo\n\n<b>three</b>"), "<p>one<br>two</p>\n<p>&lt;b&gt;three&lt;/b&gt;</p>");
   assert.throws(() => buildMessage({ subject: "", body: "x" }), ValidationError);
   assert.throws(() => buildMessage({ subject: "a\nb", body: "x" }), ValidationError);
+});
+
+test("fromEnv honours MAILPIPE_PROVIDER=mock and a provider key", () => {
+  assert.equal(fromEnv({ MAILPIPE_PROVIDER: "mock" }).provider, "mock");
+  assert.equal(fromEnv({ MAILPIPE_PROVIDER: "brevo", BREVO_API_KEY: "x" }).provider, "brevo");
+  assert.equal(fromEnv({ BREVO_API_KEY: "x" }).provider, "brevo");
+  assert.equal(fromEnv({}).provider, null);
+});
+
+test("the CLI sends a template with variables rendered", async () => {
+  const dbPath = join(tmpdir(), `mailpipe-cli-${Date.now()}.db`);
+  const env = {
+    MAILPIPE_DB: dbPath,
+    MAILPIPE_PROVIDER: "mock",
+    MAILPIPE_FROM: "You <you@example.com>",
+  };
+  const originalWrite = process.stdout.write;
+  process.stdout.write = () => true;
+  try {
+    assert.equal(await runCli(["init"], env), 0);
+    assert.equal(await runCli(["send", "--to", "ada@example.com", "--template", "welcome", "--vars", '{"first_name":"Ada","from_name":"You"}'], env), 0);
+  } finally {
+    process.stdout.write = originalWrite;
+  }
+
+  const { DatabaseSync: Sqlite } = await import("node:sqlite");
+  const db = new Sqlite(dbPath);
+  const row = db.prepare("SELECT * FROM sends ORDER BY created_at DESC LIMIT 1").get();
+  db.close();
+  assert.equal(row.status, "sent");
+  assert.equal(row.provider, "mock");
+  assert.equal(row.subject, "Welcome, Ada");
+  assert.match(row.body, /Hi Ada/);
 });
 
 test("parseFrom accepts a display name", () => {

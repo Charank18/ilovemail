@@ -148,7 +148,8 @@ A send moves through five states: `queued` → `scheduled` → `sent`, or `faile
 ## Development
 
 ```bash
-node --test test/     # 19 tests: render, providers, pipeline, MCP, Worker, SMTP
+node --test test/         # 21 tests: render, providers, pipeline, MCP, Worker, SMTP
+node scripts/dev.mjs      # dashboard + API + MCP on http://127.0.0.1:4173, SQLite for D1
 bun build src/worker.js --outfile deploy/worker.js --format=esm --target=browser
 ```
 

@@ -4,6 +4,7 @@
 import { Pipeline } from "./store/pipeline.js";
 import { openSqlite, sqliteAdapter } from "./store/sqlite.js";
 import { createSender, fromEnv, parseFrom } from "./core/sender.js";
+import { buildMessage } from "./core/template.js";
 import { parseSmtpUrl, smtpSender } from "./core/smtp.js";
 import { dispatchMcp } from "./mcp/server.js";
 
@@ -139,22 +140,26 @@ export async function runCli(argv = process.argv.slice(2), env = process.env) {
       return 0;
     }
     case "send": {
+      let subject = flags.subject || "";
+      let body = flags.body || "";
+      let templateId = null;
       if (flags.template) {
         const template = await pipeline.findTemplate(flags.template);
         if (!template) throw new Error(`unknown template: ${flags.template}`);
-        flags.subject = template.subject;
-        flags.body = template.body;
-        flags["template-id"] = template.id;
+        subject = template.subject;
+        body = template.body;
+        templateId = template.id;
       }
       const to = flag(flags, "to");
       if (!to) throw new Error("--to is required");
+      const message = buildMessage({ subject, body, html: flags.html, vars: vars(flags) });
       const result = await pipeline.queueSend({
         to_email: to,
         to_name: flag(flags, "name") || null,
-        subject: flags.subject || "",
-        body: flags.body || "",
-        html: flags.html || null,
-        template_id: flags["template-id"] || null,
+        subject: message.subject,
+        body: message.text,
+        html: message.html,
+        template_id: templateId,
         scheduled_at: flags.at || null,
       });
       print(result);
