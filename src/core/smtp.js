@@ -111,7 +111,7 @@ function formatAddress(address) {
   return name ? `"${name}" <${email}>` : `<${email}>`;
 }
 
-export function buildMime({ from, to, subject, text, html, date = new Date(), messageId, host = "mailpipe.local" }) {
+export function buildMime({ from, to, subject, text, html, date = new Date(), messageId, host = "ilovemail.local" }) {
   const boundary = `mp_${randomUUID().replace(/-/g, "")}`;
   const crlf = (value) => String(value ?? "").replace(/\r\n|\r|\n/g, CRLF);
   const headers = [
@@ -170,14 +170,14 @@ async function upgradeTls(reader, host, rejectUnauthorized) {
 export async function sendSmtp({ url, from, to, message }) {
   const config = parseSmtpUrl(url);
   const sender = from?.email ? from : config.from ? { email: config.from } : null;
-  if (!sender?.email) throw new Error("No from address: set MAILPIPE_FROM");
+  if (!sender?.email) throw new Error("No from address: set ILOVEMAIL_FROM");
 
   const reader = new LineSocket(await connectSocket(config));
   try {
     const greeting = await reader.reply();
     if (!greeting.at(-1).startsWith("220")) throw new Error(`SMTP greeting failed: ${greeting.at(-1)}`);
 
-    const hostname = "mailpipe.local";
+    const hostname = "ilovemail.local";
     let ehlo = await reader.command(`EHLO ${hostname}`, [250]);
     if (!config.secure) {
       const hasStartTls = ehlo.some((line) => /STARTTLS/i.test(line));

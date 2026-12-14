@@ -1,7 +1,7 @@
 // Adapter for node:sqlite, used by the CLI and the tests. Node 22.5+.
 import { DatabaseSync } from "node:sqlite";
 
-export function openSqlite(path = "mailpipe.db") {
+export function openSqlite(path = "ilovemail.db") {
   return new DatabaseSync(path);
 }
 

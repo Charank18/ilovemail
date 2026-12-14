@@ -58,7 +58,7 @@ async function workerEnv(db, extra = {}) {
 }
 
 function requestTo(url, init) {
-  return new Request(`https://mailpipe.test${url}`, init);
+  return new Request(`https://ilovemail.test${url}`, init);
 }
 
 // ---------------------------------------------------------------- template
@@ -73,19 +73,19 @@ test("renders variables, escapes HTML and validates addresses", () => {
   assert.throws(() => buildMessage({ subject: "a\nb", body: "x" }), ValidationError);
 });
 
-test("fromEnv honours MAILPIPE_PROVIDER=mock and a provider key", () => {
-  assert.equal(fromEnv({ MAILPIPE_PROVIDER: "mock" }).provider, "mock");
-  assert.equal(fromEnv({ MAILPIPE_PROVIDER: "brevo", BREVO_API_KEY: "x" }).provider, "brevo");
+test("fromEnv honours ILOVEMAIL_PROVIDER=mock and a provider key", () => {
+  assert.equal(fromEnv({ ILOVEMAIL_PROVIDER: "mock" }).provider, "mock");
+  assert.equal(fromEnv({ ILOVEMAIL_PROVIDER: "brevo", BREVO_API_KEY: "x" }).provider, "brevo");
   assert.equal(fromEnv({ BREVO_API_KEY: "x" }).provider, "brevo");
   assert.equal(fromEnv({}).provider, null);
 });
 
 test("the CLI sends a template with variables rendered", async () => {
-  const dbPath = join(tmpdir(), `mailpipe-cli-${Date.now()}.db`);
+  const dbPath = join(tmpdir(), `ilovemail-cli-${Date.now()}.db`);
   const env = {
-    MAILPIPE_DB: dbPath,
-    MAILPIPE_PROVIDER: "mock",
-    MAILPIPE_FROM: "You <you@example.com>",
+    ILOVEMAIL_DB: dbPath,
+    ILOVEMAIL_PROVIDER: "mock",
+    ILOVEMAIL_FROM: "You <you@example.com>",
   };
   const originalWrite = process.stdout.write;
   process.stdout.write = () => true;
@@ -236,7 +236,7 @@ test("MCP initialize, tools/list and tools/call share one handler", async () => 
   const pipeline = makePipeline();
   const init = await dispatchMcp({ jsonrpc: "2.0", id: 1, method: "initialize", params: { protocolVersion: "2025-06-18" } }, pipeline);
   assert.equal(init.result.protocolVersion, "2025-06-18");
-  assert.equal(init.result.serverInfo.name, "mailpipe");
+  assert.equal(init.result.serverInfo.name, "ilovemail");
 
   const list = await dispatchMcp({ jsonrpc: "2.0", id: 2, method: "tools/list" }, pipeline);
   const names = list.result.tools.map((tool) => tool.name);
@@ -305,7 +305,7 @@ test("the worker serves health, REST and MCP from one D1 database", async () => 
   const health = await handle(requestTo("/api/health"), env);
   const healthBody = await health.json();
   assert.equal(health.status, 200);
-  assert.equal(healthBody.service, "mailpipe");
+  assert.equal(healthBody.service, "ilovemail");
   assert.equal(healthBody.auth, "open");
 
   const created = await handle(requestTo("/api/templates", {
@@ -345,9 +345,9 @@ test("the worker serves health, REST and MCP from one D1 database", async () => 
   assert.equal(run.attempted, 1);
 });
 
-test("the worker enforces MAILPIPE_API_KEY", async () => {
+test("the worker enforces ILOVEMAIL_API_KEY", async () => {
   const db = new DatabaseSync(":memory:");
-  const env = await workerEnv(db, { MAILPIPE_API_KEY: "secret-key" });
+  const env = await workerEnv(db, { ILOVEMAIL_API_KEY: "secret-key" });
 
   const denied = await handle(requestTo("/api/status"), env);
   assert.equal(denied.status, 401);

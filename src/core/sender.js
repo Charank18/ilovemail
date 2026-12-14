@@ -12,9 +12,9 @@ export function parseFrom(value) {
 }
 
 export function fromEnv(env = {}) {
-  const provider = String(env.MAILPIPE_PROVIDER || "").toLowerCase();
+  const provider = String(env.ILOVEMAIL_PROVIDER || "").toLowerCase();
   if (provider === "mock") {
-    return { provider: "mock", apiKey: null, from: parseFrom(env.MAILPIPE_FROM) };
+    return { provider: "mock", apiKey: null, from: parseFrom(env.ILOVEMAIL_FROM) };
   }
   const keys = {
     resend: env.RESEND_API_KEY,
@@ -27,7 +27,7 @@ export function fromEnv(env = {}) {
   return {
     provider: chosen || null,
     apiKey: chosen ? keys[chosen] : null,
-    from: parseFrom(env.MAILPIPE_FROM),
+    from: parseFrom(env.ILOVEMAIL_FROM),
   };
 }
 

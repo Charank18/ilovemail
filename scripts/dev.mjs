@@ -10,7 +10,7 @@ import { handle } from "../src/worker.js";
 
 const root = fileURLToPath(new URL("../web/", import.meta.url));
 const port = Number(process.argv[2] || process.env.PORT || 4173);
-const db = new DatabaseSync(process.env.MAILPIPE_DB || "mailpipe-dev.db");
+const db = new DatabaseSync(process.env.ILOVEMAIL_DB || "ilovemail-dev.db");
 
 const statement = (sql, params) => ({
   all: async () => ({ results: db.prepare(sql).all(...params) }),
@@ -79,5 +79,5 @@ const server = http.createServer(async (request, response) => {
 });
 
 server.listen(port, "127.0.0.1", () => {
-  console.log(`mailpipe dev server on http://127.0.0.1:${port}`);
+  console.log(`ilovemail dev server on http://127.0.0.1:${port}`);
 });

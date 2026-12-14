@@ -11,18 +11,18 @@ import { dispatchMcp } from "./mcp/server.js";
 export function localSender(env = process.env) {
   if (env.SMTP_URL) {
     const parsed = parseSmtpUrl(env.SMTP_URL);
-    return smtpSender({ url: env.SMTP_URL, from: parseFrom(env.MAILPIPE_FROM || parsed.from) });
+    return smtpSender({ url: env.SMTP_URL, from: parseFrom(env.ILOVEMAIL_FROM || parsed.from) });
   }
   const config = fromEnv(env);
   return createSender({ provider: config.provider, apiKey: config.apiKey, from: config.from });
 }
 
 export function localPipeline(env = process.env) {
-  const db = openSqlite(env.MAILPIPE_DB || "mailpipe.db");
+  const db = openSqlite(env.ILOVEMAIL_DB || "ilovemail.db");
   const sql = sqliteAdapter(db);
   return new Pipeline({
     sql,
-    dailyCap: Number(env.MAILPIPE_DAILY_CAP || 100),
+    dailyCap: Number(env.ILOVEMAIL_DAILY_CAP || 100),
     senderFactory: async () => localSender(env),
   });
 }
@@ -66,9 +66,9 @@ function vars(flags) {
   }
 }
 
-const HELP = `mailpipe — email pipeline with an MCP server
+const HELP = `ilovemail — email pipeline with an MCP server
 
-Usage: mailpipe <command> [options]
+Usage: ilovemail <command> [options]
 
   mcp                              start the stdio MCP server
   status                           provider, sender and counts
@@ -92,11 +92,11 @@ Usage: mailpipe <command> [options]
 
 Environment:
   SMTP_URL=smtps://user:app-password@smtp.gmail.com:465   free delivery from your mailbox
-  MAILPIPE_FROM="You <you@gmail.com>"                     sender address
+  ILOVEMAIL_FROM="You <you@gmail.com>"                     sender address
   RESEND_API_KEY | BREVO_API_KEY | SENDGRID_API_KEY       or an HTTP provider
-  MAILPIPE_PROVIDER                                       force resend, brevo, sendgrid, mock
-  MAILPIPE_DB=mailpipe.db                                 database file
-  MAILPIPE_DAILY_CAP=100                                  safety cap per UTC day
+  ILOVEMAIL_PROVIDER                                       force resend, brevo, sendgrid, mock
+  ILOVEMAIL_DB=ilovemail.db                                 database file
+  ILOVEMAIL_DAILY_CAP=100                                  safety cap per UTC day
 `;
 
 async function cmdSend() {}
@@ -237,7 +237,7 @@ export async function runCli(argv = process.argv.slice(2), env = process.env) {
 // Newline-delimited JSON-RPC on stdin/stdout, as the MCP stdio transport
 // specifies. Logs go to stderr so they cannot corrupt the stream.
 export async function startStdioMcp(pipeline, { input = process.stdin, output = process.stdout } = {}) {
-  process.stderr.write("mailpipe MCP server ready on stdio\n");
+  process.stderr.write("ilovemail MCP server ready on stdio\n");
   let buffer = "";
   let queue = Promise.resolve();
 

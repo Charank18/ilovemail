@@ -22,8 +22,8 @@ function getPipeline(env) {
   const sql = d1Adapter(env.DB);
   const pipeline = new Pipeline({
     sql,
-    dailyCap: Number(env.MAILPIPE_DAILY_CAP || 100),
-    maxStoredSends: Number(env.MAILPIPE_MAX_STORED_SENDS || 2000),
+    dailyCap: Number(env.ILOVEMAIL_DAILY_CAP || 100),
+    maxStoredSends: Number(env.ILOVEMAIL_MAX_STORED_SENDS || 2000),
     senderFactory: async ({ settings }) => {
       const envConfig = fromEnv(env);
       if (settings.provider) {
@@ -31,7 +31,7 @@ function getPipeline(env) {
         return createSender({
           provider: settings.provider,
           apiKey,
-          from: parseFrom(settings.from_email || env.MAILPIPE_FROM) || envConfig.from,
+          from: parseFrom(settings.from_email || env.ILOVEMAIL_FROM) || envConfig.from,
         });
       }
       return createSender({ provider: envConfig.provider, apiKey: envConfig.apiKey, from: envConfig.from });
@@ -66,8 +66,8 @@ function requestKey(request) {
 }
 
 function authorized(request, env) {
-  if (!env.MAILPIPE_API_KEY) return true;
-  return safeEqual(requestKey(request), env.MAILPIPE_API_KEY);
+  if (!env.ILOVEMAIL_API_KEY) return true;
+  return safeEqual(requestKey(request), env.ILOVEMAIL_API_KEY);
 }
 
 async function body(request) {
@@ -94,7 +94,7 @@ async function handleMcp(request, env, pipeline) {
     return json({ error: "Method not allowed" }, 405, { allow: "POST" });
   }
   if (!authorized(request, env)) {
-    return json({ error: "Unauthorized. Send Authorization: Bearer <MAILPIPE_API_KEY>." }, 401);
+    return json({ error: "Unauthorized. Send Authorization: Bearer <ILOVEMAIL_API_KEY>." }, 401);
   }
 
   let payload;
@@ -122,7 +122,7 @@ async function handleMcp(request, env, pipeline) {
 
 async function handleApi(request, env, url, pipeline) {
   if (!authorized(request, env)) {
-    return json({ error: "Unauthorized. Send Authorization: Bearer <mailpipe_API_KEY>." }, 401);
+    return json({ error: "Unauthorized. Send Authorization: Bearer <ilovemail_API_KEY>." }, 401);
   }
 
   const path = url.pathname.replace(/\/+$/, "");
@@ -251,7 +251,7 @@ export async function handle(request, env) {
         provider: config.provider,
         configured: config.configured,
         simulated: config.simulated,
-        auth: env.MAILPIPE_API_KEY ? "api key" : "open",
+        auth: env.ILOVEMAIL_API_KEY ? "api key" : "open",
         mcp: `${url.origin}/mcp`,
       });
     }
