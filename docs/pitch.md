@@ -117,7 +117,7 @@ Keep the pitch to four lines and one link:
 > user's own mailbox or a free provider tier, so it costs nothing to start: 50 emails free,
 > then $1 per 1,000. Every send has an unsubscribe link, a suppression list and a full audit
 > trail, and bulk sends need a human click.
-> Live: https://ilovemail-d80ump.freebuff.site — Source: https://github.com/charank-dotcom/ilovemail
+> Live: https://ilovemail-d80ump.freebuff.site — Source: https://github.com/Charank18/ilovemail
 
 Do not pitch "an email app". Pitch **the missing write tool**: assistants can read mail, draft
 mail and summarise mail, but they cannot send a real, deliverable, compliant message with
@@ -142,7 +142,7 @@ Subject: Email sending for agents — MCP server, free tier, 50 sends
 > marketplace. I can send test credentials, five positive and three negative test cases, and a
 > demo recording this week.
 >
-> Repo: https://github.com/charank-dotcom/ilovemail
+> Repo: https://github.com/Charank18/ilovemail
 
 Change one thing per platform: ChatGPT -> free listing and reach; Microsoft -> transactable
 SaaS offer; Google -> Workspace Marketplace paid listing.

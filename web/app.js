@@ -200,7 +200,7 @@ function landing() {
           <span class="tag">Terminal</span>
           <h3>Command line</h3>
           <p><code>ilovemail send</code>, <code>run</code>, <code>init</code>. A local SQLite queue, no server needed.</p>
-          <a class="more" href="https://github.com/charank-dotcom/ilovemail#readme" target="_blank" rel="noreferrer">See the commands →</a>
+          <a class="more" href="https://github.com/Charank18/ilovemail#readme" target="_blank" rel="noreferrer">See the commands →</a>
         </div>
       </div>
     </section>

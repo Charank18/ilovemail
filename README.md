@@ -2,7 +2,7 @@
 
 **An open-source email pipeline with an MCP server.** Write a template, add a contact, and let an agent — or a cron job — send and follow up. Delivery goes through your own mailbox over SMTP, or a free provider tier over HTTPS.
 
-[**Live demo →**](https://ilovemail-d80ump.freebuff.site) · [**Source →**](https://github.com/charank-dotcom/ilovemail) · the demo runs in simulated mode, so sends are logged, not delivered.
+[**Live demo →**](https://ilovemail-d80ump.freebuff.site) · [**Source →**](https://github.com/Charank18/ilovemail) · the demo runs in simulated mode, so sends are logged, not delivered.
 
 - **MCP server, two ways:** `ilovemail mcp` on stdio for Claude Desktop, Cursor or any local client, and `POST /mcp` on the deployed Worker for hosted agents.
 - **A real pipeline:** templates with `{{variables}}`, contacts, multi-step sequences with delays, a queue, retries, a daily cap and suppression.
@@ -17,7 +17,7 @@
 You need Node 22.5+ and an app password from your mail provider (Google, Outlook and Fastmail all issue them for SMTP).
 
 ```bash
-git clone https://github.com/charank-dotcom/ilovemail.git
+git clone https://github.com/Charank18/ilovemail.git
 cd ilovemail
 chmod +x bin/ilovemail.js
 
