@@ -1,0 +1,63 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>Mailpipe — the email pipeline your agent can drive</title>
+  <meta name="description" content="Open-source email pipeline with templates, sequences, a queue and a remote MCP endpoint. Send through your own mailbox or a free provider tier.">
+  <link rel="icon" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 32 32'%3E%3Crect width='32' height='32' rx='8' fill='%230b0c0f'/%3E%3Cpath d='M8 10h9a5 5 0 0 1 0 10h-3l-4 4v-4H8z' fill='none' stroke='%238ef0b4' stroke-width='2'/%3E%3C/svg%3E">
+  <link rel="stylesheet" href="/styles.css">
+</head>
+<body>
+  <div class="app">
+    <aside class="rail">
+      <a class="brand" href="#/">
+        <svg viewBox="0 0 24 24" width="22" height="22" aria-hidden="true">
+          <path d="M5 6h7.5a4.5 4.5 0 0 1 0 9H9l-4 4v-4H5z" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linejoin="round"/>
+          <circle cx="17.5" cy="17.5" r="2.5" fill="none" stroke="currentColor" stroke-width="1.7"/>
+          <path d="M12.5 15l3 2.5" stroke="currentColor" stroke-width="1.7"/>
+        </svg>
+        <span>mailpipe</span>
+      </a>
+      <nav id="nav"></nav>
+      <div class="rail-foot">
+        <div class="provider-pill" id="provider-pill"><span class="dot"></span><span id="provider-name">checking</span></div>
+        <p class="rail-note">Open source · MIT</p>
+      </div>
+    </aside>
+
+    <main class="main">
+      <header class="topbar">
+        <div class="titles">
+          <h1 id="page-title">Overview</h1>
+          <p class="sub" id="page-sub"></p>
+        </div>
+        <div class="actions">
+          <button class="btn ghost" id="run-btn" type="button">
+            <svg viewBox="0 0 16 16" width="13" height="13" aria-hidden="true"><path d="M3 8h7M7 4l4 4-4 4" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round"/></svg>
+            Run pipeline
+          </button>
+          <a class="btn primary" href="#/compose">Compose</a>
+        </div>
+      </header>
+      <section class="view" id="view" aria-live="polite"></section>
+    </main>
+  </div>
+
+  <div class="toasts" id="toasts"></div>
+
+  <dialog id="key-dialog">
+    <form method="dialog" class="dialog-body">
+      <h2>API key</h2>
+      <p class="hint">This deployment protects the API with a key. Paste it here. It stays in this browser.</p>
+      <label>Key <input type="password" id="key-input" autocomplete="current-password" placeholder="MAILPIPE_API_KEY"></label>
+      <div class="dialog-actions">
+        <button class="btn ghost" value="cancel">Cancel</button>
+        <button class="btn primary" value="save" id="key-save">Save key</button>
+      </div>
+    </form>
+  </dialog>
+
+  <script src="/app.js" defer></script>
+</body>
+</html>

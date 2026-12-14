@@ -1,0 +1,35 @@
+{
+  "name": "mailpipe",
+  "version": "0.1.0",
+  "description": "Self-hosted email pipeline with an MCP server: templates, sequences, queue, delivery, and an agent-ready API.",
+  "type": "module",
+  "license": "MIT",
+  "bin": {
+    "mailpipe": "./bin/mailpipe.js"
+  },
+  "engines": {
+    "node": ">=22.5"
+  },
+  "scripts": {
+    "test": "node --test test/",
+    "dev": "node scripts/dev.mjs",
+    "mcp": "node bin/mailpipe.js mcp",
+    "build": "bun build src/worker.js --outfile deploy/worker.js --format=esm --target=browser"
+  },
+  "files": [
+    "bin",
+    "src",
+    "web",
+    "deploy",
+    "docs",
+    "README.md"
+  ],
+  "keywords": [
+    "email",
+    "mcp",
+    "smtp",
+    "pipeline",
+    "automation",
+    "cloudflare-workers"
+  ]
+}
